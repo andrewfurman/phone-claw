@@ -1,0 +1,12 @@
+[Unit]
+Description=Refresh PhoneClaw full context cache every 3 minutes
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=3min
+RandomizedDelaySec=15s
+Persistent=true
+Unit=phoneclaw-context-refresh.service
+
+[Install]
+WantedBy=timers.target
