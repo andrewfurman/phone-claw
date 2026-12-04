@@ -92,7 +92,7 @@ export default {
     }
 
     if (request.method === "POST" && url.pathname === "/twilio/inbound") {
-      return handleTwilioCall(request, env, "inbound");
+      return handleTwilioCall(request, env, ctx, "inbound");
     }
 
     if (
@@ -111,7 +111,7 @@ export default {
     }
 
     if (request.method === "POST" && url.pathname === "/twilio/outbound") {
-      return handleTwilioCall(request, env, "outbound");
+      return handleTwilioCall(request, env, ctx, "outbound");
     }
 
     if (request.method === "POST" && url.pathname === "/twilio/stream-status") {
@@ -720,8 +720,37 @@ function base64UrlDecode(value) {
   return atob(padded);
 }
 
+async function warmCallStartContext(env) {
+  if (!env.CLI_BRIDGE_URL || !env.CLI_BRIDGE_TOKEN) return;
+  try {
+    const baseUrl = env.CLI_BRIDGE_URL.endsWith("/")
+      ? env.CLI_BRIDGE_URL
+      : `${env.CLI_BRIDGE_URL}/`;
+    const targetUrl = new URL("cli/run", baseUrl);
+    await fetch(targetUrl, {
+      method: "POST",
+      signal: AbortSignal.timeout(35_000),
+      headers: {
+        authorization: `Bearer ${env.CLI_BRIDGE_TOKEN}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        command: "phoneclaw",
+        args: [
+          "context",
+          "latest",
+          "--json",
+          JSON.stringify({ scope: "all", caller: "phoneclaw-voice-call", trigger: "user" }),
+        ],
+      }),
+    });
+  } catch {
+    // Best-effort background warmup; never block or fail the inbound call.
+  }
+}
+
 const ELEVENLABS_DOWN_MESSAGE = "Eleven Labs is currently down. Please check the Eleven Labs status page.";  // Andrew, 2026-10-13
-async function handleTwilioCall(request, env, direction) {
+async function handleTwilioCall(request, env, ctx, direction) {
   try {
     if (!isValidTwilioWebhookRequest(request, env)) {
       return xml(sayTwiml("Unauthorized."), 403);
@@ -766,6 +795,10 @@ async function handleTwilioCall(request, env, direction) {
         call_sid: body.CallSid,
       })
     );
+
+    if (ctx?.waitUntil) {
+      ctx.waitUntil(warmCallStartContext(env));
+    }
 
     const recentConversationContext = await loadRecentConversationContext(env);
     const twiml = await registerElevenLabsTwilioCall(env, {

@@ -12,6 +12,7 @@ import { githubCliCatGh, githubCliLsGh, githubIssueCreateGh, githubIssueUpdateGh
 import { basicWebSearch } from "../shared/basic-web-search.mjs";
 import { slackAuthStatus, slackConversationsList, slackInspectImage, slackRead, slackSearchMessages, slackUnreadSummary, slackUserInfo, slackMessageSend, slackReact } from "./slack-tools.mjs";
 import { keyStats } from "./keystats-tools.mjs";
+import { contextLatest } from "./context-tools.mjs";
 import { listWorkAccounts, outlookAgenda, outlookAttachmentInspect, outlookAttachments, outlookDeleteDraft, outlookDraftNew, outlookDraftReply, outlookFreeBusy, outlookMessages, outlookRead, outlookSearch, outlookSession, outlookStatus, resolveWorkAccountAlias } from "./outlook-tools.mjs";
 
 // Existing domain behavior behind the phoneclaw CLI, including caches and async jobs.
@@ -637,6 +638,17 @@ export const commandAdapters = {
     only: body.only ?? body.sections,
     top: body.top,
     fresh: body.fresh === true || body.fresh === "true",
+    timeoutMs: body.timeout_ms || body.timeoutMs,
+  }),
+  // Read-only: full work + personal + news context digest via andrew-furman-get-latest-context.
+  "context latest": (body) => contextLatest({
+    scope: body.scope,
+    fresh: body.fresh,
+    maxAge: body.max_age ?? body.maxAge,
+    maxWords: body.max_words ?? body.maxWords,
+    caller: body.caller || "phoneclaw-voice-call",
+    trigger: body.trigger || "user",
+    only: body.only,
     timeoutMs: body.timeout_ms || body.timeoutMs,
   }),
 };
