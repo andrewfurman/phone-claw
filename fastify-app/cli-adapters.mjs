@@ -10,7 +10,7 @@ import { whatsappChats, whatsappMessages, whatsappSearch, whatsappSend } from ".
 import { rssConfiguredEntryFullText, rssConfiguredRecentEntries, rssConfiguredSearchEntries, rssListConfiguredFeeds, rssRefreshConfiguredFeeds } from "./rss-feed-tools.mjs";
 import { githubCliCatGh, githubCliLsGh, githubIssueCreateGh, githubIssueUpdateGh, githubSummaryGh } from "./github-gh-tools.mjs";
 import { basicWebSearch } from "../shared/basic-web-search.mjs";
-import { slackAuthStatus, slackConversationsList, slackRead, slackSearchMessages, slackUnreadSummary, slackUserInfo, slackMessageSend, slackReact } from "./slack-tools.mjs";
+import { slackAuthStatus, slackConversationsList, slackInspectImage, slackRead, slackSearchMessages, slackUnreadSummary, slackUserInfo, slackMessageSend, slackReact } from "./slack-tools.mjs";
 import { keyStats } from "./keystats-tools.mjs";
 import { listWorkAccounts, outlookAgenda, outlookAttachmentInspect, outlookAttachments, outlookDeleteDraft, outlookDraftNew, outlookDraftReply, outlookFreeBusy, outlookMessages, outlookRead, outlookSearch, outlookSession, outlookStatus, resolveWorkAccountAlias } from "./outlook-tools.mjs";
 
@@ -512,6 +512,21 @@ export const commandAdapters = {
   }),
   "slack user-info": (body, context) => slackUserInfo({
     user: body.user || body.id || body.handle || body.email,
+    maxRawBytes: body.max_raw_bytes || body.maxRawBytes,
+  }),
+  "slack inspect-image": (body, context) => slackInspectImage({
+    file_id: body.file_id || body.fileId || body.id,
+    file: body.file,
+    url: body.url,
+    channel: body.channel || body.conversation,
+    conversation: body.conversation,
+    permalink: body.permalink,
+    thread_ts: body.thread_ts || body.threadTs,
+    ts: body.ts || body.message_ts || body.messageTs,
+    index: body.index,
+    limit: body.limit,
+    prompt: body.prompt || body.question,
+    workspace: body.workspace,
     maxRawBytes: body.max_raw_bytes || body.maxRawBytes,
   }),
   "slack send": (body, context) => slackMessageSend({
