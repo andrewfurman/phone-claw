@@ -55,6 +55,28 @@ test("contextLatest deduplicates concurrent calls for the same scope", async () 
   assert.equal(a.digest, b.digest);
 });
 
+test("contextLatest triggers non-blocking stale-while-revalidate refresh when cache is >120s old", async () => {
+  const calls = [];
+  const execFile = (_bin, args, _opts, cb) => {
+    calls.push(args);
+    cb(null, "# Context Digest (all)\n- Cached item", "");
+  };
+  const res = await contextLatest({
+    scope: "all",
+    deps: {
+      execFile,
+      disableDedupe: true,
+      stat: async () => ({ mtimeMs: Date.now() - 180_000 }),
+    },
+  });
+  assert.equal(res.ok, true);
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(calls.length, 2);
+  assert.ok(calls[0].includes("600"));
+  assert.ok(calls[1].includes("0"));
+  assert.ok(calls[1].includes("phoneclaw-stale-refresh"));
+});
+
 test("contextLatest rejects invalid scope", async () => {
   const res = await contextLatest({ scope: "bogus" });
   assert.equal(res.ok, false);

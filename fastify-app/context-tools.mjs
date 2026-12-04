@@ -1,15 +1,33 @@
 import { execFile } from "node:child_process";
+import { stat } from "node:fs/promises";
+import { join } from "node:path";
 
 const DEFAULT_TIMEOUT_MS = 35_000;
-const DEFAULT_MAX_AGE_SECONDS = 120;
+const DEFAULT_MAX_AGE_SECONDS = 600;
+const DEFAULT_STALE_REFRESH_SECONDS = 120;
 const DEFAULT_MAX_WORDS = 2500;
 const DEFAULT_MAX_BUFFER_BYTES = 2 * 1024 * 1024;
 const VALID_SCOPES = new Set(["all", "work", "personal"]);
 
-// Deduplicates concurrent context fetches per scope so a call-start warmup
-// triggered by the Twilio webhook can be joined by the agent's immediate
-// `phoneclaw context latest` call without running the CLI twice.
+// Deduplicates concurrent context fetches per scope so a call-start warmup,
+// stale-while-revalidate refresh, and the agent's immediate `phoneclaw context latest`
+// call share one CLI execution.
 const inFlightByKey = new Map();
+
+function cacheFilePath(homeDir, scope, only) {
+  const key = only ? `only-${only.split(",").map((s) => s.trim()).filter(Boolean).join("-")}` : scope;
+  const safe = key.replace(/[^A-Za-z0-9_-]/g, "_");
+  return join(homeDir, ".cache", "get-latest-context", `latest-${safe}.json`);
+}
+
+async function cacheAgeSeconds(homeDir, scope, only, statImpl = stat) {
+  try {
+    const info = await statImpl(cacheFilePath(homeDir, scope, only));
+    return Math.max(0, (Date.now() - info.mtimeMs) / 1000);
+  } catch {
+    return null;
+  }
+}
 
 function normalizeScope(scope) {
   const value = String(scope || "all").trim().toLowerCase();
@@ -58,6 +76,10 @@ export async function contextLatest({
   const effectiveMaxWords = clampInteger(maxWords, 200, 10_000, DEFAULT_MAX_WORDS);
   const effectiveTimeoutMs = clampInteger(timeoutMs, 5_000, 55_000, DEFAULT_TIMEOUT_MS);
   const onlyList = String(only || "").trim();
+  const homeDir = deps.home || process.env.PHONECLAW_HOME || "/home/phoneclaw";
+  const normalizedCaller = String(caller || "phoneclaw-voice-call").trim() || "phoneclaw-voice-call";
+  const normalizedTrigger =
+    String(trigger || "user").trim().toLowerCase() === "automated" ? "automated" : "user";
   const dedupeKey = `${normalizedScope}:${onlyList}:${effectiveMaxAge === 0 ? "fresh" : "cached"}`;
 
   if (!deps.disableDedupe && inFlightByKey.has(dedupeKey)) {
@@ -69,8 +91,8 @@ export async function contextLatest({
     only: onlyList,
     maxAge: effectiveMaxAge,
     maxWords: effectiveMaxWords,
-    caller: String(caller || "phoneclaw-voice-call").trim() || "phoneclaw-voice-call",
-    trigger: String(trigger || "user").trim().toLowerCase() === "automated" ? "automated" : "user",
+    caller: normalizedCaller,
+    trigger: normalizedTrigger,
     timeoutMs: effectiveTimeoutMs,
     deps,
   });
@@ -80,7 +102,30 @@ export async function contextLatest({
   }
 
   try {
-    return await runPromise;
+    const result = await runPromise;
+    // Stale-while-revalidate: if we served a fast cached snapshot that is older
+    // than DEFAULT_STALE_REFRESH_SECONDS, kick off a non-blocking background refresh
+    // so subsequent turns get an even fresher snapshot without blocking this call.
+    if (result.ok && effectiveMaxAge > 0 && !deps.disableBackgroundRefresh) {
+      const age = await cacheAgeSeconds(homeDir, normalizedScope, onlyList, deps.stat);
+      const refreshKey = `${normalizedScope}:${onlyList}:fresh`;
+      if (age !== null && age >= DEFAULT_STALE_REFRESH_SECONDS && !inFlightByKey.has(refreshKey)) {
+        const bg = runContextCli({
+          scope: normalizedScope,
+          only: onlyList,
+          maxAge: 0,
+          maxWords: effectiveMaxWords,
+          caller: "phoneclaw-stale-refresh",
+          trigger: "automated",
+          timeoutMs: effectiveTimeoutMs,
+          deps,
+        }).finally(() => {
+          if (inFlightByKey.get(refreshKey) === bg) inFlightByKey.delete(refreshKey);
+        });
+        inFlightByKey.set(refreshKey, bg);
+      }
+    }
+    return result;
   } finally {
     if (inFlightByKey.get(dedupeKey) === runPromise) {
       inFlightByKey.delete(dedupeKey);

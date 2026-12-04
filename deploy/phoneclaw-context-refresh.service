@@ -1,0 +1,14 @@
+[Unit]
+Description=Refresh PhoneClaw full context cache (andrew-furman-get-latest-context)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=phoneclaw
+Group=phoneclaw
+EnvironmentFile=/etc/phoneclaw/bridge.env
+ExecStart=/usr/local/bin/andrew-furman-get-latest-context --scope all --max-age 0 --max-words 2500 --caller cron-context-cache --trigger automated
+StandardOutput=null
+StandardError=journal
+Nice=10
