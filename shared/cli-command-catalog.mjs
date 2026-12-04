@@ -1146,6 +1146,23 @@ export const CLI_COMMAND_CATALOG = [
       "timeout_ms",
       "timeoutMs"
     ]
+  },
+  {
+    "command": "context latest",
+    "legacy_path": "/cli/context/latest",
+    "parameters": [
+      "scope",
+      "fresh",
+      "max_age",
+      "maxAge",
+      "max_words",
+      "maxWords",
+      "caller",
+      "trigger",
+      "only",
+      "timeout_ms",
+      "timeoutMs"
+    ]
   }
 ];
 export const LEGACY_TOOL_PATHS = CLI_COMMAND_CATALOG.map(item => item.legacy_path);

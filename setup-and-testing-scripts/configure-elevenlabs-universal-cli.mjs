@@ -4,7 +4,13 @@ import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { loadPhoneclawEnv } from "../shared/load-env-file.mjs";
-import { universalCliTool, universalPrompt, endCallTool } from "../shared/universal-cli-agent.mjs";
+import {
+  universalCliTool,
+  universalPrompt,
+  endCallTool,
+  DEFAULT_AGENT_FIRST_MESSAGE,
+  DEFAULT_AGENT_LLM,
+} from "../shared/universal-cli-agent.mjs";
 import { UNIVERSAL_CLI_VERSION } from "../fastify-app/universal-cli.mjs";
 
 if (!process.env.ELEVENLABS_API_KEY) loadPhoneclawEnv();
@@ -14,6 +20,8 @@ const base = env.PHONECLAW_WORKER_BASE_URL || "https://webhooks.aifurman.com";
 const url = new URL("/cli/run", base).toString();
 const agentId = env.ELEVENLABS_AGENT_ID;
 const apiKey = env.ELEVENLABS_API_KEY;
+const targetFirstMessage = String(env.ELEVENLABS_AGENT_FIRST_MESSAGE || DEFAULT_AGENT_FIRST_MESSAGE).trim();
+const targetLlm = String(env.ELEVENLABS_AGENT_LLM || DEFAULT_AGENT_LLM).trim();
 if (!token || !agentId || !apiKey) throw new Error("Missing ElevenLabs agent credentials or Worker tool token.");
 const guide = await readFile(new URL("../elevenlabs-setup/prompt-templates/universal-cli.md", import.meta.url), "utf8");
 const config = universalCliTool({ url, token });
@@ -23,10 +31,22 @@ async function api(path, method = "GET", body) {
   return r.status === 204 ? null : r.json();
 }
 const original = await api(`/agents/${agentId}`);
-const oldPrompt = original.conversation_config.agent.prompt;
+const oldAgent = original.conversation_config.agent;
+const oldPrompt = oldAgent.prompt;
 const prompt = universalPrompt(oldPrompt.prompt || "", guide);
 const builtins = { ...oldPrompt.built_in_tools, end_call: endCallTool };
-const summary = { agent_id: agentId, application_tools: ["run_cli"], system_tools: Object.keys(builtins), tool_url: url, guide_sha256: createHash("sha256").update(guide).digest("hex"), previous_tool_count: oldPrompt.tool_ids?.length || 0 };
+const summary = {
+  agent_id: agentId,
+  application_tools: ["run_cli"],
+  system_tools: Object.keys(builtins),
+  tool_url: url,
+  first_message: targetFirstMessage,
+  previous_first_message: oldAgent.first_message,
+  llm: targetLlm,
+  previous_llm: oldPrompt.llm,
+  guide_sha256: createHash("sha256").update(guide).digest("hex"),
+  previous_tool_count: oldPrompt.tool_ids?.length || 0,
+};
 if (!process.argv.includes("--apply")) {
   console.log(JSON.stringify({ ...summary, applied: false, next: "Deploy and validate the matching bridge/Worker, then rerun with --apply." }, null, 2));
 } else {
@@ -43,12 +63,29 @@ if (!process.argv.includes("--apply")) {
   let created;
   try {
     created = await api("/tools", "POST", { tool_config: config });
-    await api(`/agents/${agentId}`, "PATCH", { conversation_config: { agent: { prompt: { prompt, tool_ids: [created.id], built_in_tools: builtins } } }, version_description: "Issue 106: universal CLI and Markdown command guide" });
+    await api(`/agents/${agentId}`, "PATCH", {
+      conversation_config: {
+        agent: {
+          first_message: targetFirstMessage,
+          prompt: { prompt, llm: targetLlm, tool_ids: [created.id], built_in_tools: builtins },
+        },
+      },
+      version_description: `Update universal CLI guide, call-start context greeting, and LLM (${targetLlm})`,
+    });
     const actual = await api(`/agents/${agentId}`);
-    const next = actual.conversation_config.agent.prompt;
-    if (next.prompt !== prompt || !isDeepStrictEqual(next.tool_ids, [created.id])) throw new Error("Agent tool/prompt verification failed.");
+    const nextAgent = actual.conversation_config.agent;
+    const next = nextAgent.prompt;
+    if (
+      next.prompt !== prompt ||
+      nextAgent.first_message !== targetFirstMessage ||
+      next.llm !== targetLlm ||
+      !isDeepStrictEqual(next.tool_ids, [created.id])
+    ) throw new Error("Agent tool/prompt/model verification failed.");
     const before = structuredClone(original.conversation_config), after = structuredClone(actual.conversation_config);
-    for (const value of [before, after]) for (const key of ["prompt", "tools", "tool_ids", "built_in_tools"]) delete value.agent.prompt[key];
+    for (const value of [before, after]) {
+      delete value.agent.first_message;
+      for (const key of ["prompt", "llm", "tools", "tool_ids", "built_in_tools"]) delete value.agent.prompt[key];
+    }
     if (!isDeepStrictEqual(before, after) || !isDeepStrictEqual(original.platform_settings, actual.platform_settings)) throw new Error("Unrelated agent settings changed.");
     console.log(JSON.stringify({ ...summary, applied: true, tool_id: created.id, backup_path: backupPath, other_settings_preserved: true }, null, 2));
   } catch (error) {
@@ -56,7 +93,10 @@ if (!process.argv.includes("--apply")) {
       // Tool IDs and inline tools are mutually exclusive on PATCH. Restore IDs.
       try {
         const { tools: ignored, ...restore } = oldPrompt;
-        await api(`/agents/${agentId}`, "PATCH", { conversation_config: { agent: { prompt: restore } }, version_description: "Restore configuration after universal CLI migration failure" });
+        await api(`/agents/${agentId}`, "PATCH", {
+          conversation_config: { agent: { first_message: oldAgent.first_message, prompt: restore } },
+          version_description: "Restore configuration after universal CLI migration failure",
+        });
         await api(`/tools/${created.id}`, "DELETE");
       } catch {
         console.error(`Automatic agent restoration needs attention. Protected backup: ${backupPath}`);

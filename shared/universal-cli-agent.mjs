@@ -1,4 +1,7 @@
 // Pure schema and prompt builders, shared by provisioning and isolated live tests.
+export const DEFAULT_AGENT_FIRST_MESSAGE = "Hey, pulling your full context.";
+export const DEFAULT_AGENT_LLM = "deepseek-v41-flash";
+
 export function universalCliTool({ url, token }) {
   const string = description => ({ type: "string", description });
   return {
