@@ -850,6 +850,32 @@ export const CLI_COMMAND_CATALOG = [
     ]
   },
   {
+    "command": "slack inspect-image",
+    "legacy_path": "/cli/slack/inspect-image",
+    "parameters": [
+      "file_id",
+      "fileId",
+      "id",
+      "file",
+      "url",
+      "channel",
+      "conversation",
+      "permalink",
+      "thread_ts",
+      "threadTs",
+      "ts",
+      "message_ts",
+      "messageTs",
+      "index",
+      "limit",
+      "prompt",
+      "question",
+      "workspace",
+      "max_raw_bytes",
+      "maxRawBytes"
+    ]
+  },
+  {
     "command": "slack send",
     "legacy_path": "/cli/slack/send",
     "parameters": [

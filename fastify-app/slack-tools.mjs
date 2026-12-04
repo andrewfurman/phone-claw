@@ -1,6 +1,10 @@
 import { execFile } from "node:child_process";
 import { randomBytes, createHash } from "node:crypto";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { Buffer } from "node:buffer";
+import { analyzeImagesWithGateway } from "./ai-gateway-vision.mjs";
 
 const DEFAULT_TIMEOUT_MS = 25_000;
 const DEFAULT_MAX_BUFFER_BYTES = 1_000_000;
@@ -13,6 +17,10 @@ const MAX_READ_LIMIT = 500;
 const DEFAULT_SEARCH_LIMIT = 20;
 const MAX_SEARCH_LIMIT = 100;
 const CONFIRMATION_TTL_MS = 2 * 60 * 1000; // 2 minutes
+const MAX_INSPECT_IMAGE_BYTES = 10 * 1024 * 1024;
+const IMAGE_EXT_RE = /\.(png|jpe?g|gif|webp|bmp|heic|heif|tiff?)$/i;
+const DEFAULT_SLACK_IMAGE_INSPECT_PROMPT =
+  "Describe this Slack image or screenshot for a hands-free voice listener. Be specific yet succinct: state what is shown, any key visible text, numbers, errors, charts, or UI state, in 2-4 crisp sentences.";
 
 // In-memory confirmation store for Slack sends (preview → confirm).
 // Keyed by confirmationId; values carry a payload hash, expiry, and a used flag.
@@ -555,8 +563,238 @@ function trimSlackMessages(messages, users) {
     };
     if (m?.thread_ts) base.thread_ts = String(m.thread_ts);
     if (typeof m?.reply_count === "number") base.reply_count = m.reply_count;
+    if (Array.isArray(m?.files) && m.files.length > 0) {
+      base.files = m.files
+        .filter((f) => f && typeof f === "object")
+        .map((f) => ({
+          id: f.id ? String(f.id) : undefined,
+          name: f.name ? String(f.name) : undefined,
+          title: f.title ? String(f.title) : undefined,
+          mimetype: f.mimetype ? String(f.mimetype) : undefined,
+          size: typeof f.size === "number" ? f.size : undefined,
+        }));
+    }
     return base;
   });
+}
+
+function isImageFile(file) {
+  const mime = String(file?.mimetype || "").toLowerCase();
+  if (mime.startsWith("image/")) return true;
+  const name = String(file?.name || file?.title || "");
+  return IMAGE_EXT_RE.test(name);
+}
+
+function inferImageMediaType(file) {
+  const mime = String(file?.mimetype || "").toLowerCase().trim();
+  if (mime.startsWith("image/")) return mime;
+  const name = String(file?.name || file?.title || "").toLowerCase();
+  if (name.endsWith(".jpg") || name.endsWith(".jpeg")) return "image/jpeg";
+  if (name.endsWith(".webp")) return "image/webp";
+  if (name.endsWith(".gif")) return "image/gif";
+  return "image/png";
+}
+
+function normalizeSlackFileMeta(file) {
+  return {
+    id: file?.id ? String(file.id) : "",
+    name: file?.name ? String(file.name) : "",
+    title: file?.title ? String(file.title) : "",
+    mimetype: inferImageMediaType(file),
+    size: typeof file?.size === "number" ? file.size : null,
+  };
+}
+
+export async function slackInspectImage({
+  file_id,
+  file,
+  url,
+  channel,
+  conversation,
+  permalink,
+  thread_ts,
+  ts,
+  message_ts,
+  index = 0,
+  limit = 15,
+  prompt,
+  workspace,
+  maxRawBytes = DEFAULT_MAX_RAW_BYTES,
+  deps = {},
+} = {}) {
+  let targetFile = normalizeString(file_id || file || url);
+  let discoveredMeta = null;
+
+  if (!targetFile) {
+    const channelTarget = normalizeString(channel || conversation || permalink);
+    if (!channelTarget) {
+      return missingField(
+        "file_id",
+        "Provide a Slack file_id (F...), Slack file url, or a channel/conversation to inspect its latest image."
+      );
+    }
+    const boundedLimit = clampInteger(limit, 1, 50, 15);
+    const readArgs = ["conversations", "read"];
+    if (/^https?:\/\//.test(channelTarget)) readArgs.push("--permalink", channelTarget);
+    else readArgs.push(channelTarget);
+    readArgs.push("--limit", String(boundedLimit));
+    if (thread_ts) readArgs.push("--thread-ts", String(thread_ts));
+    if (workspace) readArgs.push("--workspace", String(workspace));
+    readArgs.push("--json");
+
+    const readRes = await runSlack({ args: readArgs, maxRawBytes, deps });
+    if (!readRes.ok) {
+      return slackFailure(readRes, {
+        status: "slack_read_failed",
+        action: "slack_inspect_image",
+      });
+    }
+    const messages = Array.isArray(readRes.parsed_json?.messages)
+      ? readRes.parsed_json.messages
+      : [];
+    const targetTs = normalizeString(ts || message_ts);
+    const candidates = [];
+    for (const m of messages) {
+      if (targetTs && String(m?.ts || "") !== targetTs) continue;
+      if (!Array.isArray(m?.files)) continue;
+      for (const f of m.files) {
+        if (f && isImageFile(f) && (f.id || f.permalink)) {
+          candidates.push(f);
+        }
+      }
+    }
+    if (!candidates.length) {
+      const msg = targetTs
+        ? `No image attachment was found on Slack message ${targetTs}.`
+        : "No image attachments were found in the recent Slack messages.";
+      return {
+        ok: false,
+        status: "image_not_found",
+        action: "slack_inspect_image",
+        message: msg,
+        answer_text: msg,
+      };
+    }
+    const pickIdx = clampInteger(index, 0, candidates.length - 1, 0);
+    discoveredMeta = candidates[pickIdx];
+    targetFile = normalizeString(discoveredMeta.id || discoveredMeta.permalink);
+  }
+
+  const infoArgs = ["files", "info", targetFile, "--json"];
+  if (workspace) infoArgs.push("--workspace", String(workspace));
+  const infoRes = await runSlack({ args: infoArgs, maxRawBytes, deps });
+  if (!infoRes.ok) {
+    return slackFailure(infoRes, {
+      status: "slack_file_info_failed",
+      action: "slack_inspect_image",
+    });
+  }
+
+  const rawMeta = infoRes.parsed_json?.file || infoRes.parsed_json || discoveredMeta || {};
+  if (!isImageFile(rawMeta)) {
+    const label = rawMeta?.mimetype || rawMeta?.name || targetFile;
+    const msg = `That Slack file (${label}) is not an image.`;
+    return {
+      ok: false,
+      status: "not_an_image",
+      action: "slack_inspect_image",
+      file: normalizeSlackFileMeta(rawMeta),
+      message: msg,
+      answer_text: msg,
+    };
+  }
+  if (typeof rawMeta?.size === "number" && rawMeta.size > MAX_INSPECT_IMAGE_BYTES) {
+    const msg = "That Slack image is too large to inspect (over 10 MB).";
+    return {
+      ok: false,
+      status: "image_too_large",
+      action: "slack_inspect_image",
+      file: normalizeSlackFileMeta(rawMeta),
+      message: msg,
+      answer_text: msg,
+    };
+  }
+
+  const meta = normalizeSlackFileMeta(rawMeta);
+  const safeName = (meta.name || "slack-image.png").replace(/[^A-Za-z0-9._-]+/g, "_");
+  const tempDir = await mkdtemp(join(tmpdir(), "phoneclaw-slack-img-"));
+  const outPath = join(tempDir, safeName);
+
+  try {
+    const dlArgs = ["files", "download", targetFile, "--output", outPath, "--yes"];
+    if (workspace) dlArgs.push("--workspace", String(workspace));
+    const dlRes = await runSlack({ args: dlArgs, maxRawBytes, deps });
+    if (!dlRes.ok) {
+      return slackFailure(dlRes, {
+        status: "slack_file_download_failed",
+        action: "slack_inspect_image",
+      });
+    }
+
+    const bytes = deps.readFile ? await deps.readFile(outPath) : await readFile(outPath);
+    if (!bytes || bytes.length === 0) {
+      const msg = "Downloaded Slack image was empty.";
+      return {
+        ok: false,
+        status: "empty_image",
+        action: "slack_inspect_image",
+        file: meta,
+        message: msg,
+        answer_text: msg,
+      };
+    }
+    if (bytes.length > MAX_INSPECT_IMAGE_BYTES) {
+      const msg = "That Slack image is too large to inspect (over 10 MB).";
+      return {
+        ok: false,
+        status: "image_too_large",
+        action: "slack_inspect_image",
+        file: meta,
+        message: msg,
+        answer_text: msg,
+      };
+    }
+
+    const visionAnalyze = deps.visionAnalyze || analyzeImagesWithGateway;
+    const vision = await visionAnalyze({
+      provider: "openrouter",
+      prompt: normalizeString(prompt, DEFAULT_SLACK_IMAGE_INSPECT_PROMPT),
+      images: [
+        {
+          media_type: meta.mimetype,
+          data_base64: Buffer.from(bytes).toString("base64"),
+          filename: meta.name || safeName,
+        },
+      ],
+    });
+    if (!vision?.ok) {
+      const msg = vision?.message || "Vision analysis failed.";
+      return {
+        ok: false,
+        status: vision?.status || "vision_error",
+        action: "slack_inspect_image",
+        file: meta,
+        message: msg,
+        answer_text: msg,
+      };
+    }
+
+    return {
+      ok: true,
+      status: "ok",
+      action: "slack_inspect_image",
+      file: meta,
+      provider: vision.provider || "",
+      upstream_provider: vision.upstream_provider || "",
+      model: vision.model || "",
+      usage: vision.usage || null,
+      description: vision.description || "",
+      ocr_text: vision.ocr_text || "",
+      answer_text: vision.answer_text || vision.description || "I inspected the Slack image.",
+    };
+  } finally {
+    await rm(tempDir, { recursive: true, force: true }).catch(() => {});
+  }
 }
 
 function indexSlackUsers(users) {
