@@ -10,5 +10,5 @@ Group=phoneclaw
 # Needs no bridge secrets: it reads /home/phoneclaw/.config/google-photos-web-cli and Chrome's DevTools on 127.0.0.1:9233.
 Environment=HOME=/home/phoneclaw
 WorkingDirectory=/opt/phoneclaw
-ExecStart=/usr/bin/node /opt/phoneclaw/deploy/google-photos-keepalive.mjs
+ExecStart=/usr/bin/node /opt/phoneclaw/deploy/google-photos-keepalive.mjs --force
 TimeoutStartSec=180

@@ -455,6 +455,22 @@ export const commandAdapters = {
     confirmed: context.confirmed,
     maxSeconds: body.max_seconds || body.maxSeconds,
   }),
+  "opencode session": (body, context) => claudeCodeTool({
+    action: body.action,
+    task: body.task || body.command || body.prompt,
+    repoPath:
+      body.repo_path || body.repoPath || body.working_directory || body.workingDirectory,
+    sessionId: body.session_id || body.sessionId,
+    jobId: body.job_id || body.jobId,
+    mode: body.mode,
+    instructions:
+      body.instructions ||
+      body.steering_instructions ||
+      body.steeringInstructions ||
+      body.message,
+    confirmed: context.confirmed,
+    maxSeconds: body.max_seconds || body.maxSeconds,
+  }),
   "history search": (body, context) => conversationHistorySearch({
     query: body.query || body.search_query || body.searchQuery,
     startDate: body.start_date || body.startDate,

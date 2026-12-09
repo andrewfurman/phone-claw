@@ -1,11 +1,11 @@
 [Unit]
-Description=Check the bridge Google Photos session every 10 minutes
+Description=Refresh the bridge Google Photos session from pc-chrome-google every 5 minutes
 
 [Timer]
 # Copies of a Google sign-in stop working roughly 15-20 minutes after Chrome rotates its cookies,
-# so check often; the script only re-imports from pc-chrome-google when the check fails.
+# so force-sync fresh cookies from pc-chrome-google every 5 minutes before the saved copy expires.
 OnBootSec=2min
-OnUnitActiveSec=10min
+OnUnitActiveSec=5min
 Persistent=true
 
 [Install]

@@ -719,6 +719,31 @@ export const CLI_COMMAND_CATALOG = [
     ]
   },
   {
+    "command": "opencode session",
+    "legacy_path": "/cli/opencode-session",
+    "parameters": [
+      "action",
+      "task",
+      "command",
+      "prompt",
+      "repo_path",
+      "repoPath",
+      "working_directory",
+      "workingDirectory",
+      "session_id",
+      "sessionId",
+      "job_id",
+      "jobId",
+      "mode",
+      "instructions",
+      "steering_instructions",
+      "steeringInstructions",
+      "message",
+      "max_seconds",
+      "maxSeconds"
+    ]
+  },
+  {
     "command": "history search",
     "legacy_path": "/conversation-history/search",
     "parameters": [
