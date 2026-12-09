@@ -14,10 +14,11 @@ import {
 
 const event = (type, extra) => JSON.stringify({ type, sessionID: "ses_abc123", ...extra });
 
-test("codingEngine defaults to Claude Code and switches only on opencode (#127)", () => {
-  assert.equal(codingEngine({}), "claude");
+test("codingEngine defaults to OpenCode and switches to Claude Code only on claude", () => {
+  assert.equal(codingEngine({}), "opencode");
   assert.equal(codingEngine({ PHONECLAW_CODING_ENGINE: "OpenCode" }), "opencode");
-  assert.equal(codingEngine({ PHONECLAW_CODING_ENGINE: "other" }), "claude");
+  assert.equal(codingEngine({ PHONECLAW_CODING_ENGINE: "other" }), "opencode");
+  assert.equal(codingEngine({ PHONECLAW_CODING_ENGINE: "Claude" }), "claude");
 });
 
 test("summarizeOpencodeEvents keeps the final message text, session id, cost and errors", () => {
@@ -190,9 +191,11 @@ test("a silently rejected permission is reported, not called completed", withFak
   }
 }));
 
-test("deploy/opencode.json lets OpenCode read the steering folder and still denies risky commands", () => {
+test("deploy/opencode.json grants browser/file permissions and still denies risky commands", () => {
   const config = JSON.parse(readFileSync(new URL("../deploy/opencode.json", import.meta.url), "utf8"));
   assert.equal(config.permission.external_directory["/var/lib/phoneclaw/claude-steering/*"], "allow");
+  assert.equal(config.permission.external_directory["/tmp/*"], "allow");
+  assert.equal(config.permission.external_directory["*"], "allow");
   for (const cmd of ["gh pr merge*", "sudo *", "rm -rf *", "git push", "git push origin", "git push * main", "git push *:dev", "git push *refs/heads/master*"]) assert.equal(config.permission.bash[cmd], "deny", cmd);
   assert.equal(config.permission.bash["git push*"], "allow");
   const keys = Object.keys(config.permission.bash);

@@ -20,7 +20,7 @@ const OPENCODE_FAILURES = {
 };
 
 export function codingEngine(env = process.env) {
-  return String(env.PHONECLAW_CODING_ENGINE || "claude").toLowerCase() === "opencode" ? "opencode" : "claude";
+  return String(env.PHONECLAW_CODING_ENGINE || "opencode").toLowerCase() === "claude" ? "claude" : "opencode";
 }
 
 function engineLabel(engine = codingEngine()) {
@@ -70,10 +70,7 @@ export async function claudeCodeTool({
     if (!auth.authenticated) {
       return {
         ok: false,
-        status:
-          auth.status === "claude_auth_expired"
-            ? "claude_auth_expired"
-            : "claude_not_authenticated",
+        status: authFailureStatus(auth),
         action: normalizedAction,
         authenticated: false,
         auth_method: auth.auth_method,
@@ -645,7 +642,14 @@ function startOpencodeJob({ job, task, cwd, sessionId, mode, timeoutMs }) {
     const args = [...baseArgs, "--dir", cwd, ...(/^ses_[A-Za-z0-9]+$/.test(opencodeSession) ? ["-s", opencodeSession] : []), "--", task];
     const child = spawn(command, args, {
       cwd,
-      env: { ...process.env, PWD: cwd, NO_COLOR: "1" },
+      env: {
+        ...process.env,
+        PWD: cwd,
+        NO_COLOR: "1",
+        DISPLAY: process.env.DISPLAY || ":1",
+        AGENT_BROWSER_EXECUTABLE_PATH:
+          process.env.AGENT_BROWSER_EXECUTABLE_PATH || "/usr/bin/google-chrome",
+      },
       stdio: ["ignore", "pipe", "pipe"],
     });
     running.process = child;
@@ -724,7 +728,13 @@ function startOpencodeJob({ job, task, cwd, sessionId, mode, timeoutMs }) {
 function buildClaudeTaskPrompt(task, mode, { steeringFile = "" } = {}) {
   const guardrails = [
     "You are running from phone-claw's voice-agent bridge on an EC2 host.",
-    "Work only in the current repository unless the user explicitly named another allowed path.",
+    "For code tasks, work in the current repository unless the user explicitly named another allowed path. For web browsing, appointment/reservation lookup, or personal assistant tasks, you may use local CLIs and browser automation directly.",
+    "Browser automation is enabled via the `agent-browser` CLI backed by Google Chrome (`AGENT_BROWSER_EXECUTABLE_PATH` is already configured). Prefer `agent-browser` for interactive web tasks:",
+    "- Open a page: `agent-browser open <url>`",
+    "- Inspect interactive HTML elements with refs: `agent-browser snapshot -i`",
+    "- Interact by element ref: `agent-browser click @e1`, `agent-browser fill @e2 \"value\"`, `agent-browser select @e3 \"option\"`",
+    "- Capture and inspect screenshots when layout/visuals matter: `agent-browser screenshot --annotate /tmp/page.png` (or `--full`), then inspect the image; for raw coordinate clicks use `agent-browser mouse move <x> <y>`, `agent-browser mouse down`, `agent-browser mouse up`",
+    "- Always run `agent-browser close` when finished so Chrome does not linger.",
     "You may commit, push feature branches, and open or update pull requests when the user asks. Never push to main, master, or dev, and never merge pull requests: Andrew merges.",
     "Do not deploy, rotate secrets, or perform destructive operations unless the user explicitly requested that exact action.",
     "Do not reveal secrets or credential values. Redact any secret-like value you encounter.",
@@ -739,7 +749,7 @@ function buildClaudeTaskPrompt(task, mode, { steeringFile = "" } = {}) {
   if (mode === "plan") {
     guardrails.push("Plan only. Do not edit files or run mutating commands.");
   } else {
-    guardrails.push("Make the requested code changes and run the most relevant verification commands you can.");
+    guardrails.push("Carry out the requested task (browser automation or code changes) and verify the result clearly so the voice agent can read a concise, accurate summary back to Andrew.");
   }
 
   return `${guardrails.join("\n")}\n\nTask from Andrew via voice agent:\n${task}`;
