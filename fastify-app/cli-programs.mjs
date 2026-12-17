@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { buildChildEnv } from "./generic-cli.mjs";
 
 const INJECTION_KEY = /^(BASH_FUNC_|BASH_ENV$|ENV$|SHELLOPTS$|BASHOPTS$|LD_|DYLD_|NODE_OPTIONS$|PYTHONPATH$|PYTHONSTARTUP$|PERL5OPT$|RUBYOPT$)/i;
-const BRIDGE_SECRET = /^(CLI_BRIDGE_TOKEN|WEB_SEARCH_TOKEN|COMMAND_BRIDGE_TOKEN|ELEVENLABS_API_KEY|TWILIO_.*|CONVERSATION_DATABASE_URL)$/;
+const BRIDGE_SECRET = /^(CLI_BRIDGE_TOKEN|WEB_SEARCH_TOKEN|COMMAND_BRIDGE_TOKEN|ELEVENLABS_API_KEY|TWILIO_.*|CONVERSATION_DATABASE_URL|CONVERSATION_D1_API_TOKEN)$/;
 
 // Credential access is scoped to a direct executable, never to arbitrary shell.
 // Exact readOnlyArgs only: a prefix allowlist would let extra flags change the

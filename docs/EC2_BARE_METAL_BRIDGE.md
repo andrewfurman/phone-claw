@@ -200,7 +200,7 @@ phone-claw should consume that output only through `RSS_FEEDS_CONFIG_PATH` or `R
 
 ## Conversation Memory
 
-The bridge has config-gated Postgres support for archived phone conversations. Set `CONVERSATION_DATABASE_URL` in `/etc/phoneclaw/bridge.env`, restart `phoneclaw-bridge`, then backfill recent calls:
+The bridge has config-gated Cloudflare D1 support for archived phone conversations (`phoneclaw-conversations`). Set `CONVERSATION_D1_DATABASE_ID` (along with `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN`) in `/etc/phoneclaw/bridge.env`, restart `phoneclaw-bridge`, then backfill recent calls:
 
 ```bash
 cd /opt/phoneclaw
@@ -218,7 +218,7 @@ sudo systemctl enable --now phoneclaw-conversation-archive.timer
 
 The Worker also best-effort triggers `conversation-history/archive-elevenlabs` when Twilio reports a terminal call status. The timer is the retry backstop so late ElevenLabs transcripts are still archived.
 
-If the database URL is missing, conversation-history endpoints return `conversation_history_not_configured` with HTTP 200 so the voice agent can explain the missing setup without treating it as a transport failure.
+If the Cloudflare D1 settings are missing, conversation-history endpoints return `conversation_history_not_configured` with HTTP 200 so the voice agent can explain the missing setup without treating it as a transport failure.
 
 
 ## AI Gateway (email image inspect)

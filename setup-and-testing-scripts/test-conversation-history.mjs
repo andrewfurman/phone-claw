@@ -10,9 +10,11 @@ import {
 } from "../fastify-app/conversation-history.mjs";
 
 const originalEnv = {
-  CONVERSATION_DATABASE_URL: process.env.CONVERSATION_DATABASE_URL,
-  NEON_DATABASE_URL: process.env.NEON_DATABASE_URL,
-  DATABASE_URL: process.env.DATABASE_URL,
+  CONVERSATION_D1_DATABASE_ID: process.env.CONVERSATION_D1_DATABASE_ID,
+  CONVERSATION_D1_ACCOUNT_ID: process.env.CONVERSATION_D1_ACCOUNT_ID,
+  CONVERSATION_D1_API_TOKEN: process.env.CONVERSATION_D1_API_TOKEN,
+  CLOUDFLARE_ACCOUNT_ID: process.env.CLOUDFLARE_ACCOUNT_ID,
+  CLOUDFLARE_API_TOKEN: process.env.CLOUDFLARE_API_TOKEN,
   ELEVENLABS_API_KEY: process.env.ELEVENLABS_API_KEY,
 };
 
@@ -21,7 +23,13 @@ resetConversationHistoryStateForTests();
 
 const checks = {};
 
-checks.not_configured_without_url = await assertNotConfigured();
+checks.not_configured_without_d1_env = await assertNotConfigured();
+
+process.env.CONVERSATION_D1_DATABASE_ID = "test-d1-db-id";
+process.env.CLOUDFLARE_ACCOUNT_ID = "test-cf-account";
+process.env.CLOUDFLARE_API_TOKEN = "test-cf-token";
+checks.configured_with_d1_env = conversationHistoryConfigured() === true;
+clearDatabaseEnv();
 
 const store = createMemoryStore();
 setConversationHistoryClientForTests(store);
@@ -99,7 +107,8 @@ checks.search_finds_github =
   searchGithub.ok === true &&
   searchGithub.returned_count === 1 &&
   searchGithub.items[0]?.conversation_id === "conv-alpha" &&
-  /GitHub/i.test(searchGithub.items[0]?.summary || "");
+  /GitHub/i.test(searchGithub.items[0]?.summary || "") &&
+  Array.isArray(searchGithub.items[0]?.keywords);
 
 const searchEmpty = await conversationHistorySearch({
   query: "quantum-zebra-not-present",
@@ -174,9 +183,20 @@ restoreEnv();
 const live = await maybeLiveBridgeProbe();
 const ok = Object.values(checks).every(Boolean) && (live.skipped || live.ok);
 
-console.log(JSON.stringify({ ok, checks, live, verified: "in-memory archive/search/get/recent + tool_call_count + not_configured mapping", residual: "Live Neon/bridge still needs DB URL or bridge token; run conversations query CLI on host" }, null, 2));
+console.log(
+  JSON.stringify(
+    {
+      ok,
+      checks,
+      live,
+      verified: "in-memory D1 archive/search/get/recent + tool_call_count + not_configured mapping",
+      residual: "Live D1/bridge still needs D1 config or bridge token; run conversations query CLI on host",
+    },
+    null,
+    2
+  )
+);
 process.exit(ok ? 0 : 1);
-
 
 async function assertNotConfigured() {
   resetConversationHistoryStateForTests();
@@ -200,7 +220,10 @@ function createMemoryStore() {
     async query(sql, params = []) {
       const normalized = String(sql).replace(/\s+/g, " ").trim();
 
-      if (normalized.startsWith("CREATE TABLE IF NOT EXISTS phoneclaw_conversations")) {
+      if (
+        normalized.startsWith("CREATE TABLE IF NOT EXISTS phoneclaw_conversations") ||
+        normalized.startsWith("CREATE INDEX IF NOT EXISTS phoneclaw_conversations_started_at_idx")
+      ) {
         this.schemaReady = true;
         return { rowCount: 0, rows: [] };
       }
@@ -210,17 +233,17 @@ function createMemoryStore() {
           conversation_id: params[0],
           twilio_call_sid: params[1] || "",
           caller_number: params[2] || "",
-          started_at: params[3] ? new Date(params[3]) : null,
-          ended_at: params[4] ? new Date(params[4]) : null,
+          started_at: params[3] || null,
+          ended_at: params[4] || null,
           duration_seconds: params[5],
           status: params[6] || "",
-          transcript: parseJsonParam(params[7], []),
+          transcript: String(params[7] ?? "[]"),
           summary: params[8] || "",
-          keywords: params[9] || [],
-          tool_calls: parseJsonParam(params[10], []),
-          tool_results: parseJsonParam(params[11], []),
-          metadata: parseJsonParam(params[12], {}),
-          updated_at: new Date(),
+          keywords: String(params[9] ?? "[]"),
+          tool_calls: String(params[10] ?? "[]"),
+          tool_results: String(params[11] ?? "[]"),
+          metadata: String(params[12] ?? "{}"),
+          updated_at: new Date().toISOString(),
         };
         rows.set(record.conversation_id, record);
         return { rowCount: 1, rows: [] };
@@ -228,10 +251,10 @@ function createMemoryStore() {
 
       if (
         normalized.includes("FROM phoneclaw_conversations") &&
-        normalized.includes("WHERE conversation_id = $1")
+        normalized.includes("WHERE conversation_id = ?")
       ) {
         const row = rows.get(params[0]);
-        return row ? { rowCount: 1, rows: [cloneRow(row)] } : { rowCount: 0, rows: [] };
+        return row ? { rowCount: 1, rows: [{ ...row }] } : { rowCount: 0, rows: [] };
       }
 
       if (normalized.includes("SELECT conversation_id, started_at, summary, keywords")) {
@@ -250,47 +273,49 @@ function createMemoryStore() {
 
       if (normalized.includes("FROM phoneclaw_conversations")) {
         const limit = Number(params[params.length - 1]);
-        let filterParams = params.slice(0, -1);
+        const filterParams = params.slice(0, -1);
         let query = null;
         let start = null;
         let end = null;
-        if (normalized.includes("summary ILIKE")) {
-          query = String(filterParams.shift() || "")
-            .replace(/^%/, "")
-            .replace(/%$/, "")
-            .toLowerCase();
+        if (normalized.includes("LOWER(summary) LIKE LOWER(?)")) {
+          const pattern = String(filterParams.shift() || "");
+          filterParams.shift();
+          filterParams.shift();
+          query = pattern.replace(/^%/, "").replace(/%$/, "").toLowerCase();
         }
-        if (normalized.includes("started_at >=")) {
+        if (normalized.includes("started_at >= ?")) {
           start = new Date(filterParams.shift());
         }
-        if (normalized.includes("started_at <=")) {
+        if (normalized.includes("started_at <= ?")) {
           end = new Date(filterParams.shift());
         }
 
         const items = [...rows.values()]
           .filter((row) => {
-            if (start && (!row.started_at || row.started_at < start)) return false;
-            if (end && (!row.started_at || row.started_at > end)) return false;
+            const started = row.started_at ? new Date(row.started_at) : null;
+            if (start && (!started || started < start)) return false;
+            if (end && (!started || started > end)) return false;
             if (!query) return true;
-            const haystack = [row.summary, JSON.stringify(row.transcript), ...(row.keywords || [])]
-              .join("\n")
-              .toLowerCase();
+            const haystack = [row.summary, row.transcript, row.keywords].join("\n").toLowerCase();
             return haystack.includes(query);
           })
           .sort(sortByStartedAtDesc)
           .slice(0, limit)
-          .map((row) => ({
-            conversation_id: row.conversation_id,
-            twilio_call_sid: row.twilio_call_sid,
-            caller_number: row.caller_number,
-            started_at: row.started_at,
-            ended_at: row.ended_at,
-            duration_seconds: row.duration_seconds,
-            status: row.status,
-            summary: row.summary,
-            keywords: row.keywords,
-            tool_call_count: Array.isArray(row.tool_calls) ? row.tool_calls.length : 0,
-          }));
+          .map((row) => {
+            const parsedToolCalls = parseJsonParam(row.tool_calls, []);
+            return {
+              conversation_id: row.conversation_id,
+              twilio_call_sid: row.twilio_call_sid,
+              caller_number: row.caller_number,
+              started_at: row.started_at,
+              ended_at: row.ended_at,
+              duration_seconds: row.duration_seconds,
+              status: row.status,
+              summary: row.summary,
+              keywords: row.keywords,
+              tool_call_count: Array.isArray(parsedToolCalls) ? parsedToolCalls.length : 0,
+            };
+          });
         return { rowCount: items.length, rows: items };
       }
 
@@ -299,20 +324,9 @@ function createMemoryStore() {
   };
 }
 
-function cloneRow(row) {
-  return {
-    ...row,
-    transcript: structuredClone(row.transcript),
-    keywords: [...(row.keywords || [])],
-    tool_calls: structuredClone(row.tool_calls),
-    tool_results: structuredClone(row.tool_results),
-    metadata: structuredClone(row.metadata),
-  };
-}
-
 function sortByStartedAtDesc(left, right) {
-  const leftTime = left.started_at ? left.started_at.getTime() : 0;
-  const rightTime = right.started_at ? right.started_at.getTime() : 0;
+  const leftTime = left.started_at ? new Date(left.started_at).getTime() : 0;
+  const rightTime = right.started_at ? new Date(right.started_at).getTime() : 0;
   return rightTime - leftTime;
 }
 
@@ -431,9 +445,11 @@ async function maybeLiveBridgeProbe() {
 }
 
 function clearDatabaseEnv() {
-  delete process.env.CONVERSATION_DATABASE_URL;
-  delete process.env.NEON_DATABASE_URL;
-  delete process.env.DATABASE_URL;
+  delete process.env.CONVERSATION_D1_DATABASE_ID;
+  delete process.env.CONVERSATION_D1_ACCOUNT_ID;
+  delete process.env.CONVERSATION_D1_API_TOKEN;
+  delete process.env.CLOUDFLARE_ACCOUNT_ID;
+  delete process.env.CLOUDFLARE_API_TOKEN;
 }
 
 function restoreEnv() {
