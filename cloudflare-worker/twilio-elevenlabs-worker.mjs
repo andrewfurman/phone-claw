@@ -50,6 +50,10 @@ export default {
       return redirectNoCookie(`/visualizer${url.pathname}`);
     }
 
+    if (isVisualizerHost(url) && url.pathname === "/output") {
+      return redirectNoCookie("/visualizer/output");
+    }
+
     if (url.pathname === "/api/auth" || url.pathname.startsWith("/api/auth/")) {
       return handleBetterAuthRequest(request, env, url);
     }
@@ -317,7 +321,63 @@ async function handleVisualizerApi(request, env, ctx, url) {
     return json(await visualizerTwilioEvents(env, url));
   }
 
+  if (request.method === "GET" && url.pathname === "/visualizer/api/sync-output") {
+    return handleVisualizerSyncOutput(env, url);
+  }
+
   return json({ ok: false, status: "not_found" }, 404);
+}
+
+async function handleVisualizerSyncOutput(env, url) {
+  const rawScope = String(url.searchParams.get("scope") || "all").trim().toLowerCase();
+  const scope = ["all", "work", "personal"].includes(rawScope) ? rawScope : "all";
+  const fresh = url.searchParams.get("fresh") === "1" || url.searchParams.get("fresh") === "true";
+  const maxAge = fresh ? 0 : 600;
+  const maxWords = 2500;
+  const payload = {
+    scope,
+    fresh,
+    max_age: maxAge,
+    max_words: maxWords,
+    caller: "phoneclaw-visualizer",
+    trigger: "user",
+  };
+  const startedAt = Date.now();
+  const result = await postCliBridge(
+    env,
+    "/cli/run",
+    {
+      command: "phoneclaw",
+      args: ["context", "latest", "--json", JSON.stringify(payload)],
+    },
+    fresh ? 38_000 : 12_000
+  );
+  const elapsedMs = Date.now() - startedAt;
+  const cliCommand = `andrew-furman-get-latest-context --scope ${scope} --max-age ${maxAge} --max-words ${maxWords}`;
+  const dataPayload = result?.data && typeof result.data === "object" ? result.data : result;
+  const rawOutput =
+    typeof dataPayload?.digest === "string"
+      ? dataPayload.digest
+      : typeof result?.answer_text === "string"
+        ? result.answer_text
+        : "";
+
+  return json(
+    {
+      ok: Boolean(result?.ok),
+      status: dataPayload?.status || result?.status || (result?.ok ? "ok" : "sync_output_failed"),
+      scope,
+      fresh,
+      command: cliCommand,
+      output: rawOutput,
+      stderr: typeof dataPayload?.stderr === "string" ? dataPayload.stderr : "",
+      partial_error: Boolean(dataPayload?.partial_error),
+      message: typeof dataPayload?.message === "string" ? dataPayload.message : typeof result?.message === "string" ? result.message : "",
+      elapsed_ms: elapsedMs,
+      fetched_at: new Date().toISOString(),
+    },
+    result?.ok === false && result?.status === "cli_bridge_not_configured" ? 503 : 200
+  );
 }
 
 async function handleVisualizerBootstrap(env, url) {
