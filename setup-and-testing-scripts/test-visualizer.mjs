@@ -3,10 +3,11 @@ const baseUrl = (
   process.env.PHONECLAW_WORKER_BASE_URL ||
   "https://webhooks.aifurman.com"
 ).replace(/\/$/, "");
+const email = process.env.VISUALIZER_EMAIL;
 const password = process.env.VISUALIZER_PASSWORD;
 
-if (!password) {
-  console.error("Missing VISUALIZER_PASSWORD for visualizer login test.");
+if (!email || !password) {
+  console.error("Missing VISUALIZER_EMAIL or VISUALIZER_PASSWORD for visualizer login test.");
   process.exit(1);
 }
 
@@ -16,10 +17,14 @@ const login = await fetch(`${baseUrl}/visualizer/login`, {
   method: "POST",
   redirect: "manual",
   headers: { "content-type": "application/x-www-form-urlencoded" },
-  body: new URLSearchParams({ password }),
+  body: new URLSearchParams({ email, password }),
 });
 
-const cookie = login.headers.get("set-cookie") || "";
+const rawCookies =
+  typeof login.headers.getSetCookie === "function"
+    ? login.headers.getSetCookie()
+    : [login.headers.get("set-cookie") || ""].filter(Boolean);
+const cookie = rawCookies.map((item) => item.split(";")[0]).join("; ");
 const app = await fetch(`${baseUrl}/visualizer/`, {
   headers: { cookie },
 });
@@ -51,7 +56,7 @@ const checks = {
   unauth_api_blocked: unauthApi.status === 401,
   login_page_served: loginPage.ok && (await loginPage.text()).includes("phone-claw Live"),
   login_redirected: [301, 302, 303, 307, 308].includes(login.status),
-  session_cookie_set: cookie.includes("phoneclaw_visualizer="),
+  session_cookie_set: cookie.includes("better-auth.session_token="),
   app_served: app.ok && appHtml.includes("phone-claw"),
   bootstrap_ok: bootstrap.ok && bootstrapBody.ok === true,
   live_conversations_array: Array.isArray(bootstrapBody.live_conversations?.items),

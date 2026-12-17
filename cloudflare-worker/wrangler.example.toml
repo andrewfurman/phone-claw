@@ -1,6 +1,7 @@
 name = "phoneclaw"
 main = "cloudflare-worker/twilio-elevenlabs-worker.mjs"
 compatibility_date = "2026-06-18"
+compatibility_flags = ["nodejs_compat"]
 account_id = "replace-with-cloudflare-account-id"
 workers_dev = true
 
@@ -18,6 +19,12 @@ enabled = true
 binding = "TWILIO_EVENT_LOGS"
 id = "replace-with-kv-namespace-id"
 
+# Cloudflare D1 database for Better Auth visualizer sessions/users and conversation archive.
+[[d1_databases]]
+binding = "PHONECLAW_DB"
+database_name = "phoneclaw-conversations"
+database_id = "replace-with-d1-database-id"
+
 [vars]
 PHONECLAW_ENABLE_LEGACY_TOOL_ROUTES = "true"
 ELEVENLABS_AGENT_ID = "replace-with-elevenlabs-agent-id"
@@ -27,4 +34,4 @@ TWILIO_PHONE_NUMBER = "+15555550123"
 TWILIO_EVENT_LOG_TTL_SECONDS = "604800"
 # Keep real values in Worker secrets or uncommitted wrangler.toml.
 # CLI_BRIDGE_URL = "https://private-cli-bridge.example.com"
-# VISUALIZER_PASSWORD and VISUALIZER_SESSION_SECRET should be Worker secrets.
+# BETTER_AUTH_SECRET should be a Worker secret (wrangler secret put BETTER_AUTH_SECRET).
