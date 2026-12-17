@@ -6,6 +6,7 @@ import {
   Navigate,
   Route,
   Routes,
+  useLocation,
   useNavigate,
   useParams,
 } from "react-router-dom";
@@ -17,35 +18,100 @@ function App() {
   return (
     <BrowserRouter basename="/visualizer">
       <Routes>
-        <Route path="/" element={<Dashboard />} />
-        <Route path="/conversation/:conversationId" element={<Dashboard />} />
+        <Route path="/" element={<Shell activeTab="logs" />} />
+        <Route path="/conversation/:conversationId" element={<Shell activeTab="logs" />} />
+        <Route path="/output" element={<Shell activeTab="output" />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
     </BrowserRouter>
   );
 }
 
-function Dashboard() {
+function Shell({ activeTab }) {
+  const location = useLocation();
+  const [autoRefresh, setAutoRefresh] = useState(true);
+  const [bridgeOk, setBridgeOk] = useState(null);
+
+  return (
+    <div className="app-shell">
+      <header className="topbar">
+        <div className="topbar-left">
+          <Link className="brand" to="/">
+            <span className="brand-dot" aria-hidden="true" />
+            <span>PhoneClaw</span>
+          </Link>
+          <nav className="top-tabs" aria-label="Primary views">
+            <Link
+              className={`top-tab ${activeTab === "logs" ? "active" : ""}`}
+              to="/"
+              aria-current={activeTab === "logs" ? "page" : undefined}
+            >
+              Conversation Logs
+            </Link>
+            <Link
+              className={`top-tab ${activeTab === "output" ? "active" : ""}`}
+              to="/output"
+              aria-current={activeTab === "output" ? "page" : undefined}
+            >
+              Sync Output
+            </Link>
+          </nav>
+        </div>
+
+        <div className="topbar-right">
+          {bridgeOk !== null ? (
+            <span className={`conn-pill ${bridgeOk ? "ok" : "warn"}`}>
+              <span className="conn-dot" aria-hidden="true" />
+              {bridgeOk ? "Bridge online" : "Bridge offline"}
+            </span>
+          ) : null}
+          {activeTab === "logs" ? (
+            <label className="live-toggle">
+              <input
+                type="checkbox"
+                checked={autoRefresh}
+                onChange={(event) => setAutoRefresh(event.target.checked)}
+              />
+              <span>Live</span>
+            </label>
+          ) : null}
+          <a className="logout-link" href="/visualizer/logout">
+            Sign out
+          </a>
+        </div>
+      </header>
+
+      {activeTab === "output" ? (
+        <SyncOutputView key={location.pathname} onHealthChange={setBridgeOk} />
+      ) : (
+        <ConversationLogsView autoRefresh={autoRefresh} onHealthChange={setBridgeOk} />
+      )}
+    </div>
+  );
+}
+
+function ConversationLogsView({ autoRefresh, onHealthChange }) {
   const navigate = useNavigate();
   const { conversationId } = useParams();
   const isMobile = useIsMobile();
-  const [mobileView, setMobileView] = useState("latest");
+  const [mobileView, setMobileView] = useState("list");
   const [query, setQuery] = useState("");
   const [submittedQuery, setSubmittedQuery] = useState("");
-  const [autoRefresh, setAutoRefresh] = useState(true);
   const [bootstrap, setBootstrap] = useState(null);
   const [selected, setSelected] = useState(null);
   const [loading, setLoading] = useState(true);
   const [detailLoading, setDetailLoading] = useState(false);
+  const [archiving, setArchiving] = useState(false);
   const [error, setError] = useState("");
 
   const loadBootstrap = async () => {
-    const params = new URLSearchParams({ limit: "14" });
+    const params = new URLSearchParams({ limit: "30" });
     if (submittedQuery) params.set("query", submittedQuery);
 
     setError("");
     const data = await requestJson(`/visualizer/api/bootstrap?${params}`);
     setBootstrap(data);
+    onHealthChange?.(Boolean(data?.health?.cli_bridge_configured));
     setLoading(false);
 
     const nextId = conversationId || mergedConversations(data)[0]?.conversation_id;
@@ -81,14 +147,7 @@ function Dashboard() {
   }, [autoRefresh, submittedQuery, conversationId]);
 
   const conversations = useMemo(() => mergedConversations(bootstrap), [bootstrap]);
-  const latestConversation = conversations[0] || null;
-  const latestConversationId = latestConversation?.conversation_id || "";
-  const effectiveConversationId =
-    isMobile && mobileView === "latest"
-      ? latestConversationId
-      : conversationId || latestConversationId;
-  const listConversations =
-    isMobile && mobileView === "archive" ? conversations.slice(1) : conversations;
+  const effectiveConversationId = conversationId || conversations[0]?.conversation_id || "";
   const summaryConversation =
     conversations.find((item) => item.conversation_id === effectiveConversationId) || null;
   const selectedConversation =
@@ -101,19 +160,24 @@ function Dashboard() {
     : twilioEvents;
   const toolItems = allToolItems(selectedConversation);
   const quickLinks = extractQuickLinks(selectedConversation);
-  const health = bootstrap?.health || {};
 
   const onSearchSubmit = (event) => {
     event.preventDefault();
     setSubmittedQuery(query.trim());
   };
 
-  useEffect(() => {
-    if (!isMobile || mobileView !== "latest" || !latestConversationId) return;
-    if (conversationId !== latestConversationId) {
-      navigate(`/conversation/${encodeURIComponent(latestConversationId)}`, { replace: true });
+  const onArchiveLatest = async () => {
+    setArchiving(true);
+    setError("");
+    try {
+      await requestJson("/visualizer/api/archive-latest", { method: "POST" });
+      await loadBootstrap();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setArchiving(false);
     }
-  }, [conversationId, isMobile, latestConversationId, mobileView, navigate]);
+  };
 
   useEffect(() => {
     if (!effectiveConversationId) {
@@ -148,121 +212,99 @@ function Dashboard() {
   }, [autoRefresh, effectiveConversationId]);
 
   return (
-    <main className={`app-shell mobile-${mobileView}`}>
-      <header className="topbar">
-        <div>
-          <div className="eyebrow">phone-claw</div>
-          <h1>Live demo console</h1>
-        </div>
-        <div className="topbar-actions">
-          <StatusPill label="Bridge" ok={health.cli_bridge_configured} />
-          <StatusPill label="Events" ok={health.twilio_event_log_configured} />
-          <label className="switch">
-            <input
-              type="checkbox"
-              checked={autoRefresh}
-              onChange={(event) => setAutoRefresh(event.target.checked)}
-            />
-            <span>Live</span>
-          </label>
-          <button className="icon-button" type="button" title="Refresh" onClick={loadBootstrap}>
-            Refresh
-          </button>
-          <a className="logout-link" href="/visualizer/logout">
-            Logout
-          </a>
-        </div>
-      </header>
-
-      <nav className="mobile-tabs" aria-label="Mobile visualizer views">
-        <button
-          className={mobileView === "latest" ? "active" : ""}
-          type="button"
-          onClick={() => {
-            setMobileView("latest");
-            if (latestConversationId) {
-              navigate(`/conversation/${encodeURIComponent(latestConversationId)}`, { replace: true });
-            }
-          }}
-        >
-          Latest conversation
-        </button>
-        <button
-          className={mobileView === "archive" ? "active" : ""}
-          type="button"
-          onClick={() => setMobileView("archive")}
-        >
-          Archive
-        </button>
-      </nav>
-
-      <section className="toolbar" aria-label="Conversation filters">
-        <form className="search-form" onSubmit={onSearchSubmit}>
-          <input
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-            placeholder="Search summaries, transcripts, keywords"
-          />
-          <button type="submit">Search</button>
-        </form>
-        <button
-          className="secondary-button"
-          type="button"
-          onClick={() =>
-            requestJson("/visualizer/api/archive-latest", { method: "POST" })
-              .then(loadBootstrap)
-              .catch((err) => setError(err.message))
-          }
-        >
-          Archive latest
-        </button>
-      </section>
-
+    <div className="logs-layout">
       {error ? <div className="error-banner">{error}</div> : null}
 
-      <section className={`workspace mobile-${mobileView}`}>
-        <aside className="conversation-list" aria-label="Conversations">
-          <div className="panel-heading">
-            <h2>{isMobile && mobileView === "archive" ? "Archived conversations" : "Recent calls"}</h2>
-            <span>{loading ? "Loading" : `${listConversations.length} shown`}</span>
+      {isMobile ? (
+        <div className="mobile-switch">
+          <button
+            type="button"
+            className={mobileView === "list" ? "active" : ""}
+            onClick={() => setMobileView("list")}
+          >
+            Calls ({conversations.length})
+          </button>
+          <button
+            type="button"
+            className={mobileView === "detail" ? "active" : ""}
+            onClick={() => setMobileView("detail")}
+          >
+            Transcript
+          </button>
+        </div>
+      ) : null}
+
+      <div className={`workspace ${isMobile ? `mobile-${mobileView}` : ""}`}>
+        <aside className="sidebar" aria-label="Conversations">
+          <div className="sidebar-controls">
+            <form className="search-form" onSubmit={onSearchSubmit}>
+              <input
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+                placeholder="Search calls, transcripts..."
+                aria-label="Search conversations"
+              />
+              {query ? (
+                <button
+                  type="button"
+                  className="ghost-btn"
+                  onClick={() => {
+                    setQuery("");
+                    setSubmittedQuery("");
+                  }}
+                >
+                  Clear
+                </button>
+              ) : null}
+            </form>
+            <div className="sidebar-subbar">
+              <span className="muted-count">
+                {loading ? "Loading..." : `${conversations.length} calls`}
+              </span>
+              <button
+                type="button"
+                className="subtle-btn"
+                disabled={archiving}
+                onClick={onArchiveLatest}
+              >
+                {archiving ? "Syncing..." : "Sync calls"}
+              </button>
+            </div>
           </div>
+
           <div className="list-items">
-            {listConversations.map((conversation) => (
+            {conversations.map((conversation) => (
               <ConversationListItem
                 key={`${conversation.source}-${conversation.conversation_id}`}
                 conversation={conversation}
                 selected={conversation.conversation_id === effectiveConversationId}
+                onSelect={() => {
+                  if (isMobile) setMobileView("detail");
+                }}
               />
             ))}
-            {!loading && listConversations.length === 0 ? (
-              <div className="empty-state">
-                {isMobile && mobileView === "archive"
-                  ? "No archived conversations beyond the latest call yet."
-                  : "No conversations found."}
-              </div>
+            {!loading && conversations.length === 0 ? (
+              <div className="empty-state">No conversations found.</div>
             ) : null}
           </div>
         </aside>
 
-        <section className="conversation-detail" aria-label="Selected conversation">
+        <section className="detail-pane" aria-label="Selected conversation">
           {selectedConversation ? (
             <>
               <ConversationHeader conversation={selectedConversation} loading={detailLoading} />
-              <OverviewStrip
-                conversation={selectedConversation}
-                toolItems={toolItems}
-                quickLinks={quickLinks}
-                events={selectedEvents}
-              />
-              <div className="detail-grid">
-                <section className="transcript-panel">
-                  <div className="panel-heading">
-                    <h2>Live transcript</h2>
-                    <span>{turnsFor(selectedConversation).length} turns</span>
+              {selectedConversation.summary ? (
+                <div className="summary-callout">{selectedConversation.summary}</div>
+              ) : null}
+              <div className="detail-body">
+                <section className="transcript-col">
+                  <div className="section-label">
+                    <span>Transcript</span>
+                    <span className="muted-count">{turnsFor(selectedConversation).length} turns</span>
                   </div>
                   <Transcript conversation={selectedConversation} />
                 </section>
-                <aside className="side-panel">
+                <aside className="meta-col">
                   <QuickLinksPanel links={quickLinks} />
                   <ToolCalls items={toolItems} />
                   <TwilioEvents events={selectedEvents} />
@@ -270,32 +312,255 @@ function Dashboard() {
               </div>
             </>
           ) : (
-            <div className="empty-detail">Select a conversation.</div>
+            <div className="empty-detail">Select a conversation to view its transcript.</div>
           )}
         </section>
-      </section>
-    </main>
+      </div>
+    </div>
   );
 }
 
-function ConversationListItem({ conversation, selected }) {
-  const links = extractQuickLinks(conversation);
+function SyncOutputView({ onHealthChange }) {
+  const [scope, setScope] = useState("all");
+  const [data, setData] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [wrapLines, setWrapLines] = useState(true);
+  const [copied, setCopied] = useState(false);
+  const [error, setError] = useState("");
+
+  const fetchOutput = async ({ targetScope = scope, fresh = false } = {}) => {
+    setError("");
+    if (fresh) setRefreshing(true);
+    else setLoading(true);
+    try {
+      const params = new URLSearchParams({ scope: targetScope });
+      if (fresh) params.set("fresh", "1");
+      const res = await requestJson(`/visualizer/api/sync-output?${params}`);
+      setData(res);
+      onHealthChange?.(res.status !== "cli_bridge_not_configured");
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setLoading(false);
+      setRefreshing(false);
+    }
+  };
+
+  useEffect(() => {
+    fetchOutput({ targetScope: scope, fresh: false });
+  }, [scope]);
+
+  const rawText = data?.output || "";
+  const lines = useMemo(() => (rawText ? rawText.split("\n") : []), [rawText]);
+  const wordCount = useMemo(
+    () => (rawText ? rawText.trim().split(/\s+/).filter(Boolean).length : 0),
+    [rawText]
+  );
+
+  const onCopy = async () => {
+    if (!rawText) return;
+    try {
+      await navigator.clipboard.writeText(rawText);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1800);
+    } catch {
+      // ignore clipboard errors
+    }
+  };
+
+  return (
+    <div className="terminal-page">
+      <div className="terminal-toolbar">
+        <div className="terminal-toolbar-left">
+          <div className="scope-group" role="tablist" aria-label="Sync scope">
+            {["all", "work", "personal"].map((option) => (
+              <button
+                key={option}
+                type="button"
+                role="tab"
+                aria-selected={scope === option}
+                className={scope === option ? "active" : ""}
+                onClick={() => setScope(option)}
+              >
+                {option.charAt(0).toUpperCase() + option.slice(1)}
+              </button>
+            ))}
+          </div>
+          <label className="wrap-toggle">
+            <input
+              type="checkbox"
+              checked={wrapLines}
+              onChange={(event) => setWrapLines(event.target.checked)}
+            />
+            <span>Wrap</span>
+          </label>
+        </div>
+
+        <div className="terminal-toolbar-right">
+          <button
+            type="button"
+            className="subtle-btn"
+            disabled={!rawText}
+            onClick={onCopy}
+          >
+            {copied ? "Copied" : "Copy raw"}
+          </button>
+          <button
+            type="button"
+            className="primary-btn"
+            disabled={loading || refreshing}
+            onClick={() => fetchOutput({ targetScope: scope, fresh: true })}
+          >
+            {refreshing ? "Running sync..." : "Run fresh sync"}
+          </button>
+        </div>
+      </div>
+
+      {error ? <div className="error-banner">{error}</div> : null}
+
+      <section className="terminal-window" aria-label="Sync command terminal output">
+        <div className="terminal-chrome">
+          <div className="terminal-dots" aria-hidden="true">
+            <span className="dot red" />
+            <span className="dot yellow" />
+            <span className="dot green" />
+          </div>
+          <div className="terminal-title">
+            phoneclaw@ec2-bridge — andrew-furman-get-latest-context
+          </div>
+          <div className="terminal-status-badge">
+            {loading || refreshing ? (
+              <span className="term-pill running">running</span>
+            ) : data?.ok ? (
+              <span className={`term-pill ${data.partial_error ? "warn" : "ok"}`}>
+                {data.partial_error ? "partial_ok" : "exit 0"}
+              </span>
+            ) : (
+              <span className="term-pill err">error</span>
+            )}
+          </div>
+        </div>
+
+        <div className={`terminal-screen ${wrapLines ? "wrap" : "nowrap"}`}>
+          <div className="term-prompt-line">
+            <span className="term-user">phoneclaw@bridge</span>
+            <span className="term-sep">:</span>
+            <span className="term-path">~</span>
+            <span className="term-dollar">$</span>{" "}
+            <span className="term-cmd">
+              {data?.command || `andrew-furman-get-latest-context --scope ${scope} --max-age 600 --max-words 2500`}
+            </span>
+          </div>
+
+          {loading ? (
+            <div className="term-loading">
+              <span className="term-muted">Fetching latest context snapshot from bridge...</span>
+            </div>
+          ) : lines.length > 0 ? (
+            <pre className="term-output">
+              {lines.map((line, index) => (
+                <TerminalLine key={index} line={line} />
+              ))}
+            </pre>
+          ) : (
+            <div className="term-loading">
+              <span className="term-err">
+                {data?.message || "No output returned from sync command."}
+              </span>
+            </div>
+          )}
+
+          {data?.stderr ? (
+            <div className="term-stderr">
+              <div className="term-stderr-label">stderr</div>
+              <pre>{data.stderr}</pre>
+            </div>
+          ) : null}
+
+          <div className="term-prompt-line term-end">
+            <span className="term-user">phoneclaw@bridge</span>
+            <span className="term-sep">:</span>
+            <span className="term-path">~</span>
+            <span className="term-dollar">$</span>{" "}
+            <span className="term-cursor" aria-hidden="true" />
+          </div>
+        </div>
+
+        <footer className="terminal-footer">
+          <span>{lines.length} lines</span>
+          <span>{wordCount.toLocaleString()} words</span>
+          {data?.elapsed_ms != null ? <span>{data.elapsed_ms} ms</span> : null}
+          {data?.fetched_at ? <span>Synced {formatDateTime(data.fetched_at)}</span> : null}
+        </footer>
+      </section>
+    </div>
+  );
+}
+
+function TerminalLine({ line }) {
+  if (line.startsWith("# ")) {
+    return <span className="term-line term-h1">{line}{"\n"}</span>;
+  }
+  if (line.startsWith("## ")) {
+    return <span className="term-line term-h2">{line}{"\n"}</span>;
+  }
+  if (line.startsWith("_") && line.endsWith("_")) {
+    return <span className="term-line term-meta">{line}{"\n"}</span>;
+  }
+  if (line.startsWith("  > ") || line.startsWith("> ")) {
+    return <span className="term-line term-quote">{linkifyTerminalLine(line)}{"\n"}</span>;
+  }
+  if (line.startsWith("- ")) {
+    return <span className="term-line term-bullet">{linkifyTerminalLine(line)}{"\n"}</span>;
+  }
+  return <span className="term-line">{linkifyTerminalLine(line)}{"\n"}</span>;
+}
+
+function linkifyTerminalLine(line) {
+  const parts = line.split(/(https?:\/\/[^\s)<>"]+)/g);
+  if (parts.length === 1) return line;
+  return parts.map((part, index) =>
+    /^https?:\/\//.test(part) ? (
+      <a
+        key={index}
+        className="term-link"
+        href={part}
+        target="_blank"
+        rel="noreferrer"
+      >
+        {part}
+      </a>
+    ) : (
+      <React.Fragment key={index}>{part}</React.Fragment>
+    )
+  );
+}
+
+function ConversationListItem({ conversation, selected, onSelect }) {
   return (
     <Link
       className={`conversation-row ${selected ? "selected" : ""}`}
       to={`/conversation/${encodeURIComponent(conversation.conversation_id)}`}
+      onClick={onSelect}
     >
-      <div className="row-title">
-        <span>{conversationLabel(conversation)}</span>
-        <Badge value={conversation.source === "live" ? "live" : "archive"} />
+      <div className="row-top">
+        <span className="row-time">
+          {formatDateTime(conversation.started_at || conversation.updated_at)}
+        </span>
+        <span className={`source-tag ${conversation.source === "live" ? "live" : ""}`}>
+          {conversation.source === "live" ? "Live" : "D1"}
+        </span>
       </div>
-      <div className="row-meta">
-        <span>{formatDateTime(conversation.started_at || conversation.updated_at)}</span>
-        <span>{conversation.status || "unknown"}</span>
+      <div className="row-summary">
+        {conversation.summary || conversationLabel(conversation)}
+      </div>
+      <div className="row-foot">
+        {conversation.duration_seconds != null ? (
+          <span>{formatDuration(conversation.duration_seconds)}</span>
+        ) : null}
         <span>{toolCount(conversation)} tools</span>
-        {links.length ? <span>{links.length} links</span> : null}
       </div>
-      {conversation.summary ? <p>{conversation.summary}</p> : null}
     </Link>
   );
 }
@@ -303,67 +568,38 @@ function ConversationListItem({ conversation, selected }) {
 function ConversationHeader({ conversation, loading }) {
   return (
     <header className="detail-header">
-      <div>
-        <div className="eyebrow">{conversation.source === "live" ? "ElevenLabs live" : "Archive"}</div>
+      <div className="detail-header-main">
         <h2>{conversationLabel(conversation)}</h2>
         <div className="header-meta">
           <span>{formatDateTime(conversation.started_at || conversation.updated_at)}</span>
-          <span>{conversation.status || "unknown"}</span>
           {conversation.duration_seconds != null ? (
             <span>{formatDuration(conversation.duration_seconds)}</span>
           ) : null}
-          {conversation.twilio_call_sid ? <span>{conversation.twilio_call_sid}</span> : null}
+          <span>{turnsFor(conversation).length} turns</span>
+          {conversation.twilio_call_sid ? (
+            <span className="mono">{conversation.twilio_call_sid}</span>
+          ) : null}
         </div>
       </div>
-      {loading ? <Badge value="syncing" /> : <Badge value={conversation.status || "loaded"} />}
+      <Badge value={loading ? "syncing" : conversation.status || "archived"} />
     </header>
-  );
-}
-
-function OverviewStrip({ conversation, toolItems, quickLinks, events }) {
-  const latestTurn = turnsFor(conversation).findLast((turn) => realText(turn.message));
-  return (
-    <section className="overview-strip" aria-label="Conversation overview">
-      <MetricCard label="Transcript" value={`${turnsFor(conversation).length}`} detail="turns" />
-      <MetricCard
-        label="Tools"
-        value={`${toolItems.filter((item) => item.type === "call").length}`}
-        detail={`${toolItems.filter((item) => item.type === "result").length} results`}
-      />
-      <MetricCard label="Links" value={`${quickLinks.length}`} detail={linkTypeSummary(quickLinks)} />
-      <MetricCard label="Events" value={`${events.length}`} detail="Twilio log" />
-      <div className="now-card">
-        <span>Latest spoken turn</span>
-        <p>{latestTurn?.message || "Waiting for the next live update."}</p>
-      </div>
-    </section>
-  );
-}
-
-function MetricCard({ label, value, detail }) {
-  return (
-    <div className="metric-card">
-      <span>{label}</span>
-      <strong>{value}</strong>
-      <small>{detail}</small>
-    </div>
   );
 }
 
 function Transcript({ conversation }) {
   const turns = turnsFor(conversation);
-  if (turns.length === 0) return <div className="empty-state">No transcript yet.</div>;
+  if (turns.length === 0) return <div className="empty-state">No transcript recorded.</div>;
 
   return (
     <div className="transcript">
       {turns.map((turn, index) => (
         <article className={`turn ${turn.role || "event"}`} key={turn.id || index}>
-          <div className="turn-meta">
-            <div className="turn-role">{turn.role || "event"}</div>
+          <div className="turn-header">
+            <span className="turn-role">{turn.role === "user" ? "Andrew" : turn.role || "Agent"}</span>
             <time>{formatLocalTime(timestampForTurn(turn, conversation))}</time>
           </div>
           <div className="turn-body">
-            {turn.message ? <p>{turn.message}</p> : <p className="muted">No spoken text.</p>}
+            {turn.message ? <p>{turn.message}</p> : <p className="muted">Tool invocation</p>}
             {Array.isArray(turn.tool_calls) && turn.tool_calls.length > 0 ? (
               <div className="inline-tools">
                 {turn.tool_calls.map((call, callIndex) => (
@@ -393,10 +629,10 @@ function Transcript({ conversation }) {
 
 function ToolCalls({ items }) {
   return (
-    <section className="tool-panel">
-      <div className="panel-heading">
-        <h2>Tool activity</h2>
-        <span>{items.length}</span>
+    <section className="meta-section">
+      <div className="section-label">
+        <span>Tool activity</span>
+        <span className="muted-count">{items.length}</span>
       </div>
       {items.length === 0 ? (
         <div className="empty-state">No tool calls recorded.</div>
@@ -415,7 +651,7 @@ function ToolCallCard({ item }) {
   return (
     <div className={`tool-card ${item.type}`}>
       <div className="tool-card-header">
-        <span>{displayToolName(item.name)}</span>
+        <span className="tool-name">{displayToolName(item.name)}</span>
         <div className="tool-card-meta">
           <time>{formatLocalTime(item.happenedAt)}</time>
           <Badge value={item.type} />
@@ -432,25 +668,22 @@ function ToolCallCard({ item }) {
 }
 
 function QuickLinksPanel({ links }) {
+  if (links.length === 0) return null;
   const groups = groupLinks(links);
   return (
-    <section className="quick-links-panel">
-      <div className="panel-heading">
-        <h2>Action links</h2>
-        <span>{links.length}</span>
+    <section className="meta-section">
+      <div className="section-label">
+        <span>Action links</span>
+        <span className="muted-count">{links.length}</span>
       </div>
-      {links.length === 0 ? (
-        <div className="empty-state">No GitHub, Gmail, or article links found yet.</div>
-      ) : (
-        <div className="quick-link-groups">
-          {groups.map((group) => (
-            <div className="quick-link-group" key={group.label}>
-              <h3>{group.label}</h3>
-              <LinkChips links={group.links} />
-            </div>
-          ))}
-        </div>
-      )}
+      <div className="quick-link-groups">
+        {groups.map((group) => (
+          <div className="quick-link-group" key={group.label}>
+            <h3>{group.label}</h3>
+            <LinkChips links={group.links} />
+          </div>
+        ))}
+      </div>
     </section>
   );
 }
@@ -476,10 +709,10 @@ function LinkChips({ links, compact = false }) {
 
 function TwilioEvents({ events }) {
   return (
-    <section className="events-panel">
-      <div className="panel-heading">
-        <h2>Call events</h2>
-        <span>{events.length}</span>
+    <section className="meta-section">
+      <div className="section-label">
+        <span>Twilio events</span>
+        <span className="muted-count">{events.length}</span>
       </div>
       {events.length === 0 ? (
         <div className="empty-state">No recent Twilio events.</div>
@@ -487,11 +720,11 @@ function TwilioEvents({ events }) {
         <div className="events-list">
           {events.map((event) => (
             <div className="event-row" key={event.id || `${event.received_at}-${event.event_type}`}>
-              <div>
+              <div className="event-top">
                 <strong>{event.event_type || event.stream_event || event.call_status}</strong>
                 <span>{formatDateTime(event.received_at)}</span>
               </div>
-              <small>{event.call_sid || event.stream_sid || event.source}</small>
+              <small className="mono">{event.call_sid || event.stream_sid || event.source}</small>
               {event.stream_error ? <p>{event.stream_error}</p> : null}
             </div>
           ))}
@@ -499,10 +732,6 @@ function TwilioEvents({ events }) {
       )}
     </section>
   );
-}
-
-function StatusPill({ label, ok }) {
-  return <span className={`status-pill ${ok ? "ok" : "warn"}`}>{label}</span>;
 }
 
 function Badge({ value }) {
