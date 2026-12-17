@@ -17,6 +17,10 @@ import {
   visualizerAssets,
   visualizerHtml,
 } from "./visualizer-assets.generated.mjs";
+import {
+  createVisualizerAuth,
+  isBetterAuthConfigured,
+} from "./better-auth.mjs";
 
 const XML_HEADERS = {
   "content-type": "application/xml; charset=utf-8",
@@ -44,6 +48,10 @@ export default {
 
     if (isVisualizerHost(url) && url.pathname.startsWith("/conversation/")) {
       return redirectNoCookie(`/visualizer${url.pathname}`);
+    }
+
+    if (url.pathname === "/api/auth" || url.pathname.startsWith("/api/auth/")) {
+      return handleBetterAuthRequest(request, env, url);
     }
 
     if (url.pathname === "/visualizer" || url.pathname.startsWith("/visualizer/")) {
@@ -157,18 +165,26 @@ export default {
   },
 };
 
+async function handleBetterAuthRequest(request, env, url) {
+  const auth = createVisualizerAuth(env, url.origin);
+  if (!auth) {
+    return json({ ok: false, status: "better_auth_not_configured" }, 503);
+  }
+  return auth.handler(request);
+}
+
 async function handleVisualizerRequest(request, env, ctx, url) {
   if (url.pathname === "/visualizer/logout") {
-    return redirectWithCookie("/visualizer/login", expiredVisualizerCookie());
+    return handleVisualizerLogout(request, env, url);
   }
 
   if (url.pathname === "/visualizer/login") {
     if (request.method === "GET") return visualizerLoginPage();
     if (request.method !== "POST") return json({ ok: false, status: "method_not_allowed" }, 405);
-    return handleVisualizerLogin(request, env);
+    return handleVisualizerLogin(request, env, url);
   }
 
-  const authenticated = await isValidVisualizerSession(request, env);
+  const authenticated = await isValidVisualizerSession(request, env, url);
   if (!authenticated) {
     if (url.pathname.startsWith("/visualizer/api/")) {
       return json({ ok: false, status: "unauthorized" }, 401);
@@ -199,25 +215,78 @@ async function handleVisualizerRequest(request, env, ctx, url) {
   });
 }
 
-async function handleVisualizerLogin(request, env) {
-  if (!env.VISUALIZER_PASSWORD) {
-    return new Response(visualizerLoginHtml("Visualizer password is not configured."), {
+async function handleVisualizerLogout(request, env, url) {
+  const headers = new Headers({
+    location: "/visualizer/login",
+    "cache-control": "no-store",
+  });
+  headers.append("set-cookie", expiredVisualizerCookie());
+
+  const auth = createVisualizerAuth(env, url.origin);
+  if (auth) {
+    const signOutRequest = new Request(`${url.origin}/api/auth/sign-out`, {
+      method: "POST",
+      headers: {
+        cookie: request.headers.get("cookie") || "",
+        origin: url.origin,
+      },
+    });
+    const signOutResponse = await auth.handler(signOutRequest).catch(() => null);
+    if (signOutResponse) {
+      for (const cookie of getSetCookies(signOutResponse.headers)) {
+        headers.append("set-cookie", cookie);
+      }
+    }
+  }
+
+  return new Response("", { status: 302, headers });
+}
+
+async function handleVisualizerLogin(request, env, url) {
+  const auth = createVisualizerAuth(env, url.origin);
+  if (!auth) {
+    return new Response(visualizerLoginHtml("Better Auth is not configured on this Worker."), {
       status: 503,
       headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" },
     });
   }
 
   const body = await parseRequestBody(request);
+  const email = String(body.email || "").trim().toLowerCase();
   const password = String(body.password || "");
-  if (!constantTimeStringEqual(password, env.VISUALIZER_PASSWORD)) {
-    return new Response(visualizerLoginHtml("Incorrect password."), {
+  if (!email || !password) {
+    return new Response(visualizerLoginHtml("Enter your email and password.", email), {
+      status: 400,
+      headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" },
+    });
+  }
+
+  const signInRequest = new Request(`${url.origin}/api/auth/sign-in/email`, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      origin: url.origin,
+      "user-agent": request.headers.get("user-agent") || "",
+    },
+    body: JSON.stringify({ email, password }),
+  });
+
+  const signInResponse = await auth.handler(signInRequest);
+  if (!signInResponse.ok) {
+    return new Response(visualizerLoginHtml("Invalid email or password.", email), {
       status: 401,
       headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" },
     });
   }
 
-  const cookie = await signedVisualizerCookie(env);
-  return redirectWithCookie("/visualizer/", cookie);
+  const headers = new Headers({
+    location: "/visualizer/",
+    "cache-control": "no-store",
+  });
+  for (const cookie of getSetCookies(signInResponse.headers)) {
+    headers.append("set-cookie", cookie);
+  }
+  return new Response("", { status: 302, headers });
 }
 
 async function handleVisualizerApi(request, env, ctx, url) {
@@ -252,11 +321,13 @@ async function handleVisualizerApi(request, env, ctx, url) {
 }
 
 async function handleVisualizerBootstrap(env, url) {
-  const limit = clampInteger(url.searchParams.get("limit"), 1, 30, 12);
+  const limit = clampInteger(url.searchParams.get("limit"), 1, 100, 30);
   const query = url.searchParams.get("query") || "";
   const [liveConversations, archivedConversations, twilioEvents] = await Promise.all([
     fetchElevenLabsLiveConversations(env, { limit: Math.min(limit, 12) }),
-    postCliBridge(env, "/conversation-history/search", { query, limit }, 6_000),
+    env.PHONECLAW_DB
+      ? queryArchivedConversationsFromD1(env.PHONECLAW_DB, { query, limit })
+      : postCliBridge(env, "/conversation-history/search", { query, limit }, 6_000),
     visualizerTwilioEvents(env, url),
   ]);
 
@@ -281,13 +352,15 @@ async function handleVisualizerConversation(env, conversationId) {
 
   const [live, archive] = await Promise.all([
     fetchElevenLabsConversationDetail(env, conversationId),
-    postCliBridge(env, "/conversation-history/get", {
-      conversation_id: conversationId,
-      include_transcript: true,
-      include_tool_details: true,
-      max_transcript_turns: 50,
-      max_tool_items: 50,
-    }, 8_000),
+    env.PHONECLAW_DB
+      ? getArchivedConversationFromD1(env.PHONECLAW_DB, conversationId)
+      : postCliBridge(env, "/conversation-history/get", {
+          conversation_id: conversationId,
+          include_transcript: true,
+          include_tool_details: true,
+          max_transcript_turns: 50,
+          max_tool_items: 50,
+        }, 8_000),
   ]);
 
   const archivedConversation = archive?.conversation || null;
@@ -571,16 +644,146 @@ function expiredVisualizerCookie() {
   return `${VISUALIZER_COOKIE}=; Path=/visualizer; Max-Age=0; HttpOnly; Secure; SameSite=Lax`;
 }
 
-async function isValidVisualizerSession(request, env) {
-  const cookie = cookieValue(request.headers.get("cookie") || "", VISUALIZER_COOKIE);
-  if (!cookie || !cookie.includes(".")) return false;
-  const [payload, signature] = cookie.split(".", 2);
-  const expected = await hmacSign(payload, visualizerSessionSecret(env));
-  if (!constantTimeStringEqual(signature, expected)) return false;
+async function isValidVisualizerSession(request, env, url) {
+  if (!isBetterAuthConfigured(env)) return false;
+  const cookie = request.headers.get("cookie") || "";
+  if (!cookie) return false;
+  const auth = createVisualizerAuth(env, url.origin);
+  if (!auth) return false;
+  try {
+    const sessionRequest = new Request(`${url.origin}/api/auth/get-session`, {
+      method: "GET",
+      headers: { cookie },
+    });
+    const response = await auth.handler(sessionRequest);
+    if (!response.ok) return false;
+    const data = await response.json().catch(() => null);
+    return Boolean(data?.user?.id);
+  } catch {
+    return false;
+  }
+}
 
-  const decoded = parseMaybeJson(base64UrlDecode(payload));
-  const exp = Number(decoded?.exp);
-  return Number.isFinite(exp) && exp > Math.floor(Date.now() / 1000);
+function getSetCookies(headers) {
+  if (typeof headers.getSetCookie === "function") {
+    return headers.getSetCookie();
+  }
+  const single = headers.get("set-cookie");
+  return single ? [single] : [];
+}
+
+async function queryArchivedConversationsFromD1(d1, { query = "", limit = 30 } = {}) {
+  try {
+    const normalizedQuery = String(query || "").trim();
+    const boundedLimit = clampInteger(limit, 1, 100, 30);
+    let stmt;
+    if (normalizedQuery) {
+      const pattern = `%${normalizedQuery}%`;
+      stmt = d1
+        .prepare(
+          `SELECT conversation_id, twilio_call_sid, caller_number, started_at, ended_at,
+            duration_seconds, status, summary, keywords,
+            json_array_length(tool_calls) AS tool_call_count
+           FROM phoneclaw_conversations
+           WHERE LOWER(summary) LIKE LOWER(?)
+              OR LOWER(transcript) LIKE LOWER(?)
+              OR LOWER(keywords) LIKE LOWER(?)
+           ORDER BY started_at DESC NULLS LAST, updated_at DESC
+           LIMIT ?`
+        )
+        .bind(pattern, pattern, pattern, boundedLimit);
+    } else {
+      stmt = d1
+        .prepare(
+          `SELECT conversation_id, twilio_call_sid, caller_number, started_at, ended_at,
+            duration_seconds, status, summary, keywords,
+            json_array_length(tool_calls) AS tool_call_count
+           FROM phoneclaw_conversations
+           ORDER BY started_at DESC NULLS LAST, updated_at DESC
+           LIMIT ?`
+        )
+        .bind(boundedLimit);
+    }
+    const { results = [] } = await stmt.all();
+    const items = results.map((row) => ({
+      conversation_id: row.conversation_id,
+      twilio_call_sid: row.twilio_call_sid || "",
+      caller_number: row.caller_number || "",
+      started_at: row.started_at || "",
+      ended_at: row.ended_at || "",
+      duration_seconds: row.duration_seconds ?? null,
+      status: row.status || "",
+      summary: row.summary || "",
+      keywords: parseJsonArraySafe(row.keywords),
+      tool_call_count: Number(row.tool_call_count || 0),
+    }));
+    return { ok: true, status: "ok", returned_count: items.length, items };
+  } catch (error) {
+    return {
+      ok: false,
+      status: "d1_query_failed",
+      message: error instanceof Error ? error.message : String(error),
+      items: [],
+      returned_count: 0,
+    };
+  }
+}
+
+async function getArchivedConversationFromD1(d1, conversationId) {
+  try {
+    const row = await d1
+      .prepare(
+        `SELECT conversation_id, twilio_call_sid, caller_number, started_at, ended_at,
+          duration_seconds, status, transcript, summary, keywords, tool_calls,
+          tool_results, metadata
+         FROM phoneclaw_conversations
+         WHERE conversation_id = ?`
+      )
+      .bind(conversationId)
+      .first();
+    if (!row) {
+      return { ok: false, status: "conversation_not_found", conversation_id: conversationId };
+    }
+    const transcript = parseJsonArraySafe(row.transcript);
+    const toolCalls = parseJsonArraySafe(row.tool_calls);
+    const toolResults = parseJsonArraySafe(row.tool_results);
+    const metadata = parseMaybeJson(row.metadata) || {};
+    return {
+      ok: true,
+      status: "ok",
+      conversation: {
+        conversation_id: row.conversation_id,
+        twilio_call_sid: row.twilio_call_sid || "",
+        caller_number: row.caller_number || "",
+        started_at: row.started_at || "",
+        ended_at: row.ended_at || "",
+        duration_seconds: row.duration_seconds ?? null,
+        status: row.status || "",
+        summary: row.summary || "",
+        keywords: parseJsonArraySafe(row.keywords),
+        tool_call_count: toolCalls.length,
+        transcript_turn_count: transcript.length,
+        transcript_excerpt: transcript.slice(-50),
+        transcript: transcript.slice(-50),
+        tool_calls: toolCalls.slice(0, 50),
+        tool_result_count: toolResults.length,
+        tool_results: toolResults.slice(0, 50),
+        metadata,
+      },
+    };
+  } catch (error) {
+    return {
+      ok: false,
+      status: "d1_query_failed",
+      message: error instanceof Error ? error.message : String(error),
+    };
+  }
+}
+
+function parseJsonArraySafe(value) {
+  if (Array.isArray(value)) return value;
+  const parsed = parseMaybeJson(value);
+  return Array.isArray(parsed) ? parsed : [];
 }
 
 function visualizerSessionSecret(env) {
@@ -650,8 +853,8 @@ function redirectWithCookie(location, cookie) {
   });
 }
 
-function visualizerLoginPage(message = "") {
-  return new Response(visualizerLoginHtml(message), {
+function visualizerLoginPage(message = "", email = "") {
+  return new Response(visualizerLoginHtml(message, email), {
     headers: {
       "content-type": "text/html; charset=utf-8",
       "cache-control": "no-store",
@@ -660,7 +863,7 @@ function visualizerLoginPage(message = "") {
   });
 }
 
-function visualizerLoginHtml(message) {
+function visualizerLoginHtml(message, email = "") {
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -674,21 +877,23 @@ function visualizerLoginHtml(message) {
     main { width: min(100%, 380px); border: 1px solid #d9dee7; background: #fff; border-radius: 8px; padding: 22px; }
     h1 { margin: 0 0 6px; font-size: 1.2rem; letter-spacing: 0; }
     p { margin: 0 0 18px; color: #6a7483; line-height: 1.45; }
-    label { display: block; font-weight: 800; margin-bottom: 8px; }
-    input { width: 100%; min-height: 40px; border: 1px solid #c9d1dd; border-radius: 6px; padding: 0 10px; font: inherit; }
-    button { width: 100%; min-height: 40px; margin-top: 12px; border: 0; border-radius: 6px; background: #176b87; color: #fff; font: inherit; font-weight: 800; cursor: pointer; }
+    label { display: block; font-weight: 800; margin-bottom: 6px; }
+    input { width: 100%; min-height: 40px; border: 1px solid #c9d1dd; border-radius: 6px; padding: 0 10px; font: inherit; margin-bottom: 12px; }
+    button { width: 100%; min-height: 40px; margin-top: 4px; border: 0; border-radius: 6px; background: #176b87; color: #fff; font: inherit; font-weight: 800; cursor: pointer; }
     .message { border: 1px solid #f1b4b4; background: #fff0f0; color: #8a1f1f; border-radius: 6px; padding: 9px 10px; margin-bottom: 12px; font-weight: 700; }
   </style>
 </head>
 <body>
   <main>
     <h1>phone-claw Live</h1>
-    <p>Enter the visualizer password to view live transcripts, tool calls, and call events.</p>
+    <p>Sign in with your account to view live transcripts, tool calls, and call events.</p>
     ${message ? `<div class="message">${escapeHtml(message)}</div>` : ""}
     <form method="post" action="/visualizer/login">
+      <label for="email">Email</label>
+      <input id="email" name="email" type="email" autocomplete="username" value="${escapeHtml(email)}" required autofocus>
       <label for="password">Password</label>
-      <input id="password" name="password" type="password" autocomplete="current-password" autofocus>
-      <button type="submit">Open visualizer</button>
+      <input id="password" name="password" type="password" autocomplete="current-password" required>
+      <button type="submit">Sign in</button>
     </form>
   </main>
 </body>

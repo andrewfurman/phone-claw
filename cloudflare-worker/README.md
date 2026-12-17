@@ -177,7 +177,7 @@ If `CLI_BRIDGE_URL` or `CLI_BRIDGE_TOKEN` is unset, these endpoints return `cli_
 
 ## Live Conversation Visualizer
 
-`GET /visualizer` serves a password-protected React Router dashboard from the same Worker. The dashboard shows recent ElevenLabs conversations, archived Cloudflare D1 conversation summaries, transcript turns, tool calls/results, recent Twilio stream/call events, and action links extracted from tool outputs.
+`GET /visualizer` serves a Better Auth-protected React Router dashboard from the same Worker (email/password login backed by the `PHONECLAW_DB` Cloudflare D1 binding with public sign-up disabled). The dashboard shows recent ElevenLabs conversations, archived Cloudflare D1 conversation summaries, transcript turns, tool calls/results, recent Twilio stream/call events, and action links extracted from tool outputs.
 
 The production Worker also has a visualizer-only custom domain at `phoneclaw.aifurman.com`; its root path redirects to `/visualizer/`.
 
