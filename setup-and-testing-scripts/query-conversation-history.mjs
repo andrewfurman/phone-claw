@@ -27,7 +27,7 @@ if (!conversationHistoryConfigured()) {
         ok: false,
         status: "conversation_history_not_configured",
         message:
-          "Set CONVERSATION_DATABASE_URL, NEON_DATABASE_URL, or DATABASE_URL before querying.",
+          "Set CONVERSATION_D1_DATABASE_ID, CLOUDFLARE_ACCOUNT_ID, and CLOUDFLARE_API_TOKEN before querying.",
       },
       null,
       2
@@ -96,7 +96,7 @@ function printUsage() {
   node setup-and-testing-scripts/query-conversation-history.mjs get --conversation-id=ID [--include-transcript] [--include-tool-details]
   node setup-and-testing-scripts/query-conversation-history.mjs recent [--limit=10]
 
-Requires CONVERSATION_DATABASE_URL (or NEON_DATABASE_URL / DATABASE_URL).
+Requires CONVERSATION_D1_DATABASE_ID, CLOUDFLARE_ACCOUNT_ID, and CLOUDFLARE_API_TOKEN.
 Loads ./.env and /etc/phoneclaw/bridge.env in-process (no shell source).
 `);
 }

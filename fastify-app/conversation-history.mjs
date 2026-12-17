@@ -1,7 +1,3 @@
-import pg from "pg";
-
-const { Pool } = pg;
-
 const DEFAULT_LIMIT = 10;
 const MAX_LIMIT = 50;
 const MAX_CONTEXT_CONVERSATIONS = 10;
@@ -13,13 +9,14 @@ const DEFAULT_TOOL_DETAIL_ITEMS = 12;
 const MAX_TOOL_DETAIL_ITEMS = 50;
 const MAX_TRANSCRIPT_TURN_WORDS = 80;
 const MAX_TOOL_RESULT_PREVIEW_WORDS = 50;
+const MAX_D1_ROW_PAYLOAD_BYTES = 900_000;
+const D1_REQUEST_TIMEOUT_MS = 15_000;
 
-let pool;
 let schemaReady;
 let testClient;
 
 export function conversationHistoryConfigured() {
-  return Boolean(databaseUrl());
+  return Boolean(d1Config());
 }
 
 /** Test-only: inject a fake `{ query }` client (e.g. in-memory). Pass null to clear. */
@@ -43,26 +40,24 @@ export async function ensureConversationHistorySchema() {
       conversation_id TEXT PRIMARY KEY,
       twilio_call_sid TEXT,
       caller_number TEXT,
-      started_at TIMESTAMPTZ,
-      ended_at TIMESTAMPTZ,
+      started_at TEXT,
+      ended_at TEXT,
       duration_seconds INTEGER,
       status TEXT,
-      transcript JSONB NOT NULL DEFAULT '[]'::jsonb,
+      transcript TEXT NOT NULL DEFAULT '[]',
       summary TEXT NOT NULL DEFAULT '',
-      keywords TEXT[] NOT NULL DEFAULT ARRAY[]::TEXT[],
-      tool_calls JSONB NOT NULL DEFAULT '[]'::jsonb,
-      tool_results JSONB NOT NULL DEFAULT '[]'::jsonb,
-      metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
-      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-    );
+      keywords TEXT NOT NULL DEFAULT '[]',
+      tool_calls TEXT NOT NULL DEFAULT '[]',
+      tool_results TEXT NOT NULL DEFAULT '[]',
+      metadata TEXT NOT NULL DEFAULT '{}',
+      created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+      updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+    )
+  `);
 
+  await db().query(`
     CREATE INDEX IF NOT EXISTS phoneclaw_conversations_started_at_idx
-      ON phoneclaw_conversations (started_at DESC);
-
-    CREATE INDEX IF NOT EXISTS phoneclaw_conversations_keywords_idx
-      ON phoneclaw_conversations USING GIN (keywords);
-
+      ON phoneclaw_conversations (started_at DESC)
   `);
 
   schemaReady = true;
@@ -171,7 +166,7 @@ export async function conversationRecentContext({ limit = MAX_CONTEXT_CONVERSATI
       SELECT conversation_id, started_at, summary, keywords
       FROM phoneclaw_conversations
       ORDER BY started_at DESC NULLS LAST, updated_at DESC
-      LIMIT $1
+      LIMIT ?
     `,
     [boundedLimit]
   );
@@ -202,28 +197,25 @@ export async function conversationHistorySearch({
   const normalizedQuery = normalizeString(query);
 
   if (normalizedQuery) {
-    values.push(`%${normalizedQuery}%`);
-    const queryIndex = values.length;
+    const pattern = `%${normalizedQuery}%`;
+    values.push(pattern, pattern, pattern);
     conditions.push(`(
-      summary ILIKE $${queryIndex}
-      OR transcript::text ILIKE $${queryIndex}
-      OR EXISTS (
-        SELECT 1 FROM unnest(keywords) AS keyword
-        WHERE keyword ILIKE $${queryIndex}
-      )
+      LOWER(summary) LIKE LOWER(?)
+      OR LOWER(transcript) LIKE LOWER(?)
+      OR LOWER(keywords) LIKE LOWER(?)
     )`);
   }
 
   const start = normalizeDate(startDate);
   if (start) {
     values.push(start);
-    conditions.push(`started_at >= $${values.length}`);
+    conditions.push(`started_at >= ?`);
   }
 
   const end = normalizeDate(endDate);
   if (end) {
     values.push(end);
-    conditions.push(`started_at <= $${values.length}`);
+    conditions.push(`started_at <= ?`);
   }
 
   values.push(boundedLimit);
@@ -232,11 +224,11 @@ export async function conversationHistorySearch({
     `
       SELECT conversation_id, twilio_call_sid, caller_number, started_at, ended_at,
         duration_seconds, status, summary, keywords,
-        jsonb_array_length(tool_calls) AS tool_call_count
+        json_array_length(tool_calls) AS tool_call_count
       FROM phoneclaw_conversations
       ${where}
       ORDER BY started_at DESC NULLS LAST, updated_at DESC
-      LIMIT $${values.length}
+      LIMIT ?
     `,
     values
   );
@@ -273,7 +265,7 @@ export async function conversationHistoryGet({
         duration_seconds, status, transcript, summary, keywords, tool_calls,
         tool_results, metadata
       FROM phoneclaw_conversations
-      WHERE conversation_id = $1
+      WHERE conversation_id = ?
     `,
     [id]
   );
@@ -288,9 +280,10 @@ export async function conversationHistoryGet({
   }
 
   const row = result.rows[0];
-  const transcript = Array.isArray(row.transcript) ? row.transcript : [];
-  const toolCalls = Array.isArray(row.tool_calls) ? row.tool_calls : [];
-  const toolResults = Array.isArray(row.tool_results) ? row.tool_results : [];
+  const transcript = parseJsonArray(row.transcript);
+  const toolCalls = parseJsonArray(row.tool_calls);
+  const toolResults = parseJsonArray(row.tool_results);
+  const metadata = parseJsonObject(row.metadata);
   const transcriptLimit = clampInteger(
     maxTranscriptTurns,
     1,
@@ -320,7 +313,7 @@ export async function conversationHistoryGet({
       ? compactToolResults(toolResults, toolLimit)
       : [],
     tool_results_truncated: toolResults.length > toolLimit,
-    metadata: compactConversationMetadata(row.metadata),
+    metadata: compactConversationMetadata(metadata),
   };
 
   if (toBoolean(includeTranscript)) {
@@ -337,29 +330,87 @@ export async function conversationHistoryGet({
 
 function db() {
   if (testClient) return testClient;
-  if (!pool) {
-    pool = new Pool({
-      connectionString: databaseUrl(),
-      ssl: databaseUrl().includes("sslmode=require") ? undefined : { rejectUnauthorized: false },
-      max: 3,
-      idleTimeoutMillis: 30_000,
-      connectionTimeoutMillis: 10_000,
-    });
-  }
-  return pool;
+  return {
+    async query(sql, params = []) {
+      return d1Query(sql, params);
+    },
+  };
 }
 
-function databaseUrl() {
-  return (
-    process.env.CONVERSATION_DATABASE_URL ||
-    process.env.NEON_DATABASE_URL ||
-    process.env.DATABASE_URL ||
-    ""
+function d1Config() {
+  const databaseId = normalizeString(process.env.CONVERSATION_D1_DATABASE_ID);
+  const accountId = normalizeString(
+    process.env.CONVERSATION_D1_ACCOUNT_ID || process.env.CLOUDFLARE_ACCOUNT_ID
   );
+  const apiToken = normalizeString(
+    process.env.CONVERSATION_D1_API_TOKEN || process.env.CLOUDFLARE_API_TOKEN
+  );
+  const apiBase = normalizeString(
+    process.env.CONVERSATION_D1_API_BASE,
+    "https://api.cloudflare.com/client/v4"
+  ).replace(/\/+$/, "");
+
+  if (!databaseId || !accountId || !apiToken) return null;
+  return { databaseId, accountId, apiToken, apiBase };
+}
+
+async function d1Query(sql, params = []) {
+  const config = d1Config();
+  if (!config) {
+    throw new Error(
+      "Cloudflare D1 conversation history is not configured (set CONVERSATION_D1_DATABASE_ID, CLOUDFLARE_ACCOUNT_ID, and CLOUDFLARE_API_TOKEN)."
+    );
+  }
+
+  const url = `${config.apiBase}/accounts/${encodeURIComponent(config.accountId)}/d1/database/${encodeURIComponent(config.databaseId)}/query`;
+  const response = await fetch(url, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${config.apiToken}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      sql,
+      params: params.map((value) => (value === undefined ? null : value)),
+    }),
+    signal: AbortSignal.timeout(D1_REQUEST_TIMEOUT_MS),
+  });
+
+  const body = await response.json().catch(() => ({}));
+  if (!response.ok || body.success === false) {
+    const detail = Array.isArray(body.errors) && body.errors.length > 0
+      ? body.errors.map((error) => error.message || JSON.stringify(error)).join("; ")
+      : body.message || `HTTP ${response.status}`;
+    throw new Error(`Cloudflare D1 query failed: ${detail}`);
+  }
+
+  const statementResult = Array.isArray(body.result) ? body.result[0] : body.result;
+  if (statementResult && statementResult.success === false) {
+    throw new Error(`Cloudflare D1 statement failed: ${statementResult.error || "unknown error"}`);
+  }
+
+  const rows = Array.isArray(statementResult?.results) ? statementResult.results : [];
+  return { rowCount: rows.length, rows };
 }
 
 async function upsertConversation(record) {
   await ensureConversationHistorySchema();
+
+  const transcriptJson = JSON.stringify(record.transcript ?? []);
+  const keywordsJson = JSON.stringify(record.keywords ?? []);
+  const toolCallsJson = JSON.stringify(record.tool_calls ?? []);
+  const toolResultsJson = JSON.stringify(record.tool_results ?? []);
+  let metadataJson = JSON.stringify(record.metadata ?? {});
+
+  // Keep rows well under D1's row size limit by dropping duplicate transcript inside raw metadata when huge.
+  const payloadBytes =
+    transcriptJson.length + toolCallsJson.length + toolResultsJson.length + metadataJson.length;
+  if (payloadBytes > MAX_D1_ROW_PAYLOAD_BYTES && record.metadata && typeof record.metadata === "object") {
+    const trimmedMeta = { ...record.metadata };
+    delete trimmedMeta.transcript;
+    metadataJson = JSON.stringify(trimmedMeta);
+  }
+
   await db().query(
     `
       INSERT INTO phoneclaw_conversations (
@@ -367,21 +418,21 @@ async function upsertConversation(record) {
         duration_seconds, status, transcript, summary, keywords, tool_calls,
         tool_results, metadata
       )
-      VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10, $11::jsonb, $12::jsonb, $13::jsonb)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT (conversation_id) DO UPDATE SET
-        twilio_call_sid = EXCLUDED.twilio_call_sid,
-        caller_number = EXCLUDED.caller_number,
-        started_at = EXCLUDED.started_at,
-        ended_at = EXCLUDED.ended_at,
-        duration_seconds = EXCLUDED.duration_seconds,
-        status = EXCLUDED.status,
-        transcript = EXCLUDED.transcript,
-        summary = EXCLUDED.summary,
-        keywords = EXCLUDED.keywords,
-        tool_calls = EXCLUDED.tool_calls,
-        tool_results = EXCLUDED.tool_results,
-        metadata = EXCLUDED.metadata,
-        updated_at = NOW()
+        twilio_call_sid = excluded.twilio_call_sid,
+        caller_number = excluded.caller_number,
+        started_at = excluded.started_at,
+        ended_at = excluded.ended_at,
+        duration_seconds = excluded.duration_seconds,
+        status = excluded.status,
+        transcript = excluded.transcript,
+        summary = excluded.summary,
+        keywords = excluded.keywords,
+        tool_calls = excluded.tool_calls,
+        tool_results = excluded.tool_results,
+        metadata = excluded.metadata,
+        updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
     `,
     [
       record.conversation_id,
@@ -391,12 +442,12 @@ async function upsertConversation(record) {
       record.ended_at,
       record.duration_seconds,
       record.status,
-      JSON.stringify(record.transcript),
+      transcriptJson,
       record.summary,
-      record.keywords,
-      JSON.stringify(record.tool_calls),
-      JSON.stringify(record.tool_results),
-      JSON.stringify(record.metadata),
+      keywordsJson,
+      toolCallsJson,
+      toolResultsJson,
+      metadataJson,
     ]
   );
 }
@@ -506,7 +557,7 @@ function compactConversationRow(row) {
     duration_seconds: row.duration_seconds ?? null,
     status: row.status || "",
     summary: row.summary || "",
-    keywords: row.keywords || [],
+    keywords: parseJsonArray(row.keywords),
     tool_call_count: Number(row.tool_call_count || 0),
   };
 }
@@ -582,7 +633,7 @@ function notConfiguredResponse() {
     ok: false,
     status: "conversation_history_not_configured",
     message:
-      "CONVERSATION_DATABASE_URL, NEON_DATABASE_URL, or DATABASE_URL is not configured on the bridge.",
+      "CONVERSATION_D1_DATABASE_ID, CLOUDFLARE_ACCOUNT_ID, and CLOUDFLARE_API_TOKEN are not configured on the bridge.",
     answer_text: "Conversation history is not configured on the bridge yet.",
   };
 }
@@ -641,4 +692,16 @@ function parseMaybeJson(value) {
   } catch {
     return null;
   }
+}
+
+function parseJsonArray(value) {
+  if (Array.isArray(value)) return value;
+  const parsed = parseMaybeJson(value);
+  return Array.isArray(parsed) ? parsed : [];
+}
+
+function parseJsonObject(value) {
+  if (value && typeof value === "object" && !Array.isArray(value)) return value;
+  const parsed = parseMaybeJson(value);
+  return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
 }

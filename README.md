@@ -26,7 +26,7 @@ Inbound phone call
   -> run_cli webhook calls to Cloudflare Worker /cli/run
   -> Worker proxies through Cloudflare Tunnel
   -> EC2 Fastify bridge on 127.0.0.1:8000
-  -> local CLIs, configured RSS files, Claude Code, and Neon/Postgres
+  -> local CLIs, configured RSS files, Claude Code, and Cloudflare D1
 ```
 
 The Worker is the public HTTPS edge. The EC2 bridge is private because Cloudflare Workers cannot spawn local binaries such as `himalaya`, `otter`, `gh`, or `claude`. Every tool call is bearer-token authenticated at the Worker, and bridge-backed routes are authenticated again with `CLI_BRIDGE_TOKEN`.
@@ -43,7 +43,7 @@ The Worker is the public HTTPS edge. The EC2 bridge is private because Cloudflar
 | AWS EC2 | Runs `phoneclaw-bridge.service` on `127.0.0.1:8000`, `phoneclaw-cloudflared.service`, and authenticated CLIs under the `phoneclaw` service user. | Durable host for local CLIs, Claude Code jobs, RSS feed config, and service-user credential state. |
 | AWS S3 | Not currently used by phone-claw. There is no committed S3 bucket, S3 route, CloudFront distribution, or S3-backed visualizer asset path. | The visualizer is embedded into the Worker bundle. If S3 is added later, document bucket purpose, IAM policy, data class, and retention here. |
 | AWS CLI | Installed/authenticated on the EC2 bridge with `AWS_PROFILE=phoneclaw-personal`. | Available to confirmed Claude Code jobs or operator workflows; no ElevenLabs tool directly wraps arbitrary AWS CLI commands today. |
-| Neon/Postgres | Optional conversation archive database via `CONVERSATION_DATABASE_URL`. | Stores summaries, transcript JSON, keywords, tool calls, and tool results for conversation memory. |
+| Cloudflare D1 | Optional conversation archive database (`phoneclaw-conversations`) via `CONVERSATION_D1_DATABASE_ID`, `CLOUDFLARE_ACCOUNT_ID`, and `CLOUDFLARE_API_TOKEN`. | Stores summaries, transcript JSON, keywords, tool calls, and tool results for conversation memory. |
 | GitHub | Public repo plus bridge-side authenticated `gh` session. | Powers issue/PR summaries, file reads, issue creation/update, and common read-only GitHub CLI actions. |
 | Gmail/Himalaya | Himalaya CLI authenticated on EC2. | Gives the agent Gmail list/read/archive/draft/reply/forward/emergency-send capabilities without putting Gmail credentials in Cloudflare. |
 | Otter/Otter CLI | Otter CLI authenticated on EC2. | Lets the agent list, fetch, and search Otter transcript JSON. |
@@ -152,8 +152,8 @@ The new agent uses only `run_cli` and the command guide. The table below documen
 | `rss_get_article_text` | `/cli/rss/article-text` | EC2 bridge | Returns article text from feed content fields for an exact entry id or URL. Reports `full_article_available` and `access_note` when text is only an excerpt. |
 | `rss_refresh_feeds` | `/cli/rss/refresh` | EC2 bridge | Refreshes bridge feed cache only when explicitly requested. |
 | `url_fetch` | `/cli/url-fetch` | EC2 bridge | Fetches public HTTP/HTTPS pages and can submit simple confirmed HTTP POST form/unsubscribe requests with optional URL-encoded payloads, custom headers, cookies, and basic CSRF handling. Blocks localhost/private-network destinations and requires confirmation for unsubscribe/preference-style links and all POSTs. |
-| `conversation_history_search` | `/conversation-history/search` | EC2 bridge plus Neon/Postgres | Searches archived calls by keyword/date and returns compact summaries and keywords. |
-| `conversation_history_get` | `/conversation-history/get` | EC2 bridge plus Neon/Postgres | Gets one archived conversation with capped transcript/tool excerpts when requested. |
+| `conversation_history_search` | `/conversation-history/search` | EC2 bridge plus Cloudflare D1 | Searches archived calls by keyword/date and returns compact summaries and keywords. |
+| `conversation_history_get` | `/conversation-history/get` | EC2 bridge plus Cloudflare D1 | Gets one archived conversation with capped transcript/tool excerpts when requested. |
 | `claude_code` | `/cli/claude-code` | EC2 bridge via Claude Code | Explicit escalation only. Supports `auth_status`, `start_session`, `submit_task`, `steer_session`, and `job_status`. Task submission and steering are confirmation-gated; run jobs are async. Confirmed unsubscribe/preference-center browser work can be delegated to Claude Code with Playwright when `url_fetch` cannot verify the page statically. |
 | `end_call` | ElevenLabs built-in | ElevenLabs | Ends the live call after a clear goodbye or "done for now" intent. |
 
@@ -360,7 +360,7 @@ For interactive unsubscribe or preference-center pages, the agent uses the exist
 
 ## Conversation Memory
 
-When `CONVERSATION_DATABASE_URL` is set on the bridge, phone-claw can archive ElevenLabs conversations into Neon/Postgres.
+When `CONVERSATION_D1_DATABASE_ID`, `CLOUDFLARE_ACCOUNT_ID`, and `CLOUDFLARE_API_TOKEN` are set on the bridge, phone-claw archives ElevenLabs conversations into Cloudflare D1 (`phoneclaw-conversations`).
 
 - The Worker asks the bridge for recent summaries before a call and passes them to ElevenLabs as `recent_conversation_context`.
 - The Worker triggers best-effort archiving on terminal Twilio call status.
