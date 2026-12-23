@@ -36,7 +36,7 @@ test("provider aliases and effort option mapping cover Claude Code, Google Antig
   assert.equal(normalizeProvider("Google Anti-Gravity"), "antigravity");
   assert.equal(normalizeProvider("codex"), "codex");
   assert.equal(buildEffortOption("Claude Code", "high"), "effort=high");
-  assert.equal(buildEffortOption("Google Anti-Gravity", "medium"), "effort=medium");
+  assert.equal(buildEffortOption("Google Anti-Gravity", "medium"), "thought_level=medium");
   assert.equal(buildEffortOption("codex", "high"), "reasoningEffort=high");
 });
 

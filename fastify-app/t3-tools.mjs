@@ -44,6 +44,9 @@ export function buildEffortOption(provider, effort) {
   if (prov === "codex" || prov.startsWith("codex")) {
     return `reasoningEffort=${eff}`;
   }
+  if (prov === "antigravity" || prov.startsWith("antigravity")) {
+    return `thought_level=${eff}`;
+  }
   return `effort=${eff}`;
 }
 
