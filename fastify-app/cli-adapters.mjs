@@ -13,6 +13,7 @@ import { basicWebSearch } from "../shared/basic-web-search.mjs";
 import { slackAuthStatus, slackConversationsList, slackInspectImage, slackRead, slackSearchMessages, slackUnreadSummary, slackUserInfo, slackMessageSend, slackReact } from "./slack-tools.mjs";
 import { keyStats } from "./keystats-tools.mjs";
 import { contextLatest } from "./context-tools.mjs";
+import { gcalAgenda, gcalEventCreate, gcalEventGet, gcalEventRespond, gcalEventsList, gcalEventUpdate } from "./gcal-tools.mjs";
 import { listWorkAccounts, outlookAgenda, outlookAttachmentInspect, outlookAttachments, outlookDeleteDraft, outlookDraftNew, outlookDraftReply, outlookFreeBusy, outlookMessages, outlookRead, outlookSearch, outlookSession, outlookStatus, resolveWorkAccountAlias } from "./outlook-tools.mjs";
 
 // Existing domain behavior behind the phoneclaw CLI, including caches and async jobs.
@@ -666,6 +667,66 @@ export const commandAdapters = {
     trigger: body.trigger || "user",
     only: body.only,
     timeoutMs: body.timeout_ms || body.timeoutMs,
+  }),
+  // Google Calendar (gws): read-only agenda/events + confirmed create/respond/update.
+  "gcal agenda": (body) => gcalAgenda({
+    today: body.today,
+    tomorrow: body.tomorrow,
+    week: body.week,
+    days: body.days,
+    timezone: body.timezone || body.time_zone || body.timeZone,
+    calendarId: body.calendar_id || body.calendarId,
+  }),
+  "gcal events": (body) => gcalEventsList({
+    calendarId: body.calendar_id || body.calendarId,
+    timeMin: body.time_min || body.timeMin || body.start,
+    timeMax: body.time_max || body.timeMax || body.end,
+    query: body.query || body.q,
+    maxResults: body.max_results || body.maxResults || body.limit,
+    singleEvents: body.single_events ?? body.singleEvents,
+  }),
+  "gcal get": (body) => gcalEventGet({
+    eventId: body.event_id || body.eventId || body.id,
+    calendarId: body.calendar_id || body.calendarId,
+  }),
+  "gcal create": (body, context) => gcalEventCreate({
+    calendarId: body.calendar_id || body.calendarId,
+    summary: body.summary || body.title,
+    start: body.start,
+    end: body.end,
+    location: body.location,
+    description: body.description,
+    attendees: body.attendees,
+    recurrence: body.recurrence,
+    timezone: body.timezone || body.time_zone || body.timeZone,
+    sendUpdates: body.send_updates || body.sendUpdates,
+    confirmed: context.confirmed,
+    confirmationId: body.confirmation_id || body.confirmationId,
+  }),
+  "gcal respond": (body, context) => gcalEventRespond({
+    eventId: body.event_id || body.eventId || body.id,
+    calendarId: body.calendar_id || body.calendarId,
+    response: body.response || body.status || body.response_status || body.responseStatus,
+    attendeeEmail: body.attendee_email || body.attendeeEmail || body.email,
+    comment: body.comment,
+    sendUpdates: body.send_updates || body.sendUpdates,
+    confirmed: context.confirmed,
+    confirmationId: body.confirmation_id || body.confirmationId,
+  }),
+  "gcal update": (body, context) => gcalEventUpdate({
+    eventId: body.event_id || body.eventId || body.id,
+    calendarId: body.calendar_id || body.calendarId,
+    summary: body.summary ?? body.title,
+    start: body.start,
+    end: body.end,
+    location: body.location,
+    description: body.description,
+    attendees: body.attendees,
+    addAttendees: body.add_attendees ?? body.addAttendees,
+    timezone: body.timezone || body.time_zone || body.timeZone,
+    sendUpdates: body.send_updates || body.sendUpdates,
+    confirmed: context.confirmed,
+    confirmationId: body.confirmation_id || body.confirmationId,
   }),
 };
 
