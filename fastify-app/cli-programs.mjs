@@ -49,6 +49,21 @@ export function loadCliPrograms() {
     himalaya: { executable: process.env.HIMALAYA_BIN || "himalaya", env: ["HIMALAYA_CONFIG"], readOnlyArgs: [["--version"], ["--help"], ["-h"], ["help"]], blockedArgs: [["message", "send"], ["template", "send"]] },
     otter: { executable: process.env.OTTER_BIN || "otter", env: [], readOnlyArgs: [["--version"], ["--help"], ["-h"], ["help"]] },
     claude: { executable: process.env.CLAUDE_BIN || "claude", env: ["CLAUDE_CONFIG_DIR"], readOnlyArgs: [["--version"], ["--help"], ["-h"], ["help"]] },
+    t3: {
+      executable: process.env.T3_BIN || "t3",
+      env: ["T3CODE_HOME"],
+      readOnlyArgs: [
+        ["--version"],
+        ["--help"],
+        ["-h"],
+        ["help"],
+        ["status"],
+        ["environment", "name"],
+        ["environment", "list"],
+        ["environment", "list", "--json"],
+      ],
+      blockedArgs: [["auth"], ["pair"], ["uninstall"]],
+    },
   };
   if (process.env.GENERIC_CLI_PROGRAMS_PATH) {
     const config = JSON.parse(readFileSync(process.env.GENERIC_CLI_PROGRAMS_PATH, "utf8"));
