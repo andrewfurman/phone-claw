@@ -80,12 +80,12 @@ export async function imessageSend(options = {}, deps = {}) {
   const args = ["send", "--to", to, "--text", text, "--service", service, "--json"];
   const result = await run(env.MAC_IMSG_BIN || DEFAULT_WRAPPER, args, {
     env: { PATH: env.PATH || "/usr/bin:/bin", HOME: env.HOME || "", MAC_SSH_ALIAS: env.MAC_SSH_ALIAS || "" },
-    timeoutMs: Number(options.timeoutMs) || 45_000,
+    timeoutMs: Number(options.timeoutMs) || 25_000,
     maxBuffer: 1_000_000,
   });
-  if (result.status === "cli_timeout") {
+  if (result.status === "cli_timeout" || result.exit_code === 124 || result.exit_code === 142) {
     return {
-      ...fail("imessage_send_timeout", `The send to ${to} timed out, so delivery is unconfirmed. Check Messages before retrying.`),
+      ...fail("imessage_send_timeout", `The send to ${to} timed out (Messages.app / osascript on the Mac did not respond in time), so delivery is unconfirmed. Check Messages before retrying.`),
       action: "imessage_send_timeout",
       preview,
     };

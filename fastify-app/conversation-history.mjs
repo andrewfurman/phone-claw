@@ -250,6 +250,7 @@ export async function conversationHistoryGet({
   conversationId,
   includeTranscript = false,
   includeToolDetails = false,
+  includeTools = false,
   maxTranscriptTurns = DEFAULT_TRANSCRIPT_EXCERPT_TURNS,
   maxToolItems = DEFAULT_TOOL_DETAIL_ITEMS,
 } = {}) {
@@ -309,7 +310,7 @@ export async function conversationHistoryGet({
     tool_calls: compactToolCalls(toolCalls, toolLimit),
     tool_call_truncated: toolCalls.length > toolLimit,
     tool_result_count: toolResults.length,
-    tool_results: toBoolean(includeToolDetails)
+    tool_results: toBoolean(includeToolDetails) || toBoolean(includeTools)
       ? compactToolResults(toolResults, toolLimit)
       : [],
     tool_results_truncated: toolResults.length > toolLimit,
@@ -467,16 +468,28 @@ function normalizeElevenLabsConversation(body, fallbackId) {
   const toolCalls = transcript.flatMap((turn, index) =>
     (turn.tool_calls || []).map((call) => ({
       transcript_index: index,
-      tool_name: call.tool_name || "",
-      params: parseMaybeJson(call.params_as_json) || call.params || {},
+      tool_name: call.tool_name || call.name || "",
+      params: redactToolParams(
+        parseMaybeJson(call.params_as_json) ||
+          parseMaybeJson(call.arguments) ||
+          call.params ||
+          call.tool_details?.body ||
+          {}
+      ),
     }))
   );
   const toolResults = transcript.flatMap((turn, index) =>
     (turn.tool_results || []).map((result) => ({
       transcript_index: index,
-      tool_name: result.tool_name || "",
+      tool_name: result.tool_name || result.name || "",
       is_error: Boolean(result.is_error),
-      result: parseMaybeJson(result.result_value) || result.result_value || null,
+      result:
+        parseMaybeJson(result.result_value) ??
+        parseMaybeJson(result.result) ??
+        result.result_value ??
+        result.result ??
+        result.response ??
+        null,
     }))
   );
   const summary =
@@ -578,11 +591,37 @@ function compactTranscriptTurns(transcript, maxTurns) {
 }
 
 function compactToolCalls(toolCalls, maxItems) {
-  return toolCalls.slice(0, maxItems).map((call) => ({
-    transcript_index: call.transcript_index,
-    tool_name: call.tool_name || "",
-    param_keys: Object.keys(call.params || {}).slice(0, 20),
-  }));
+  return toolCalls.slice(0, maxItems).map((call) => {
+    const params = redactToolParams(call.params || {});
+    const summary = {};
+    if (typeof params.command === "string" && params.command) summary.command = params.command;
+    if (Array.isArray(params.args)) {
+      summary.args = params.args.slice(0, 6).map((a) => String(a).slice(0, 120));
+    }
+    if (typeof params.confirmed === "boolean") summary.confirmed = params.confirmed;
+    return {
+      transcript_index: call.transcript_index,
+      tool_name: call.tool_name || "",
+      param_keys: Object.keys(params).slice(0, 20),
+      ...(Object.keys(summary).length ? { params_summary: summary } : {}),
+    };
+  });
+}
+
+function redactToolParams(value) {
+  if (!value || typeof value !== "object") return {};
+  if (Array.isArray(value)) return value.slice(0, 20);
+  const out = {};
+  for (const [key, entry] of Object.entries(value)) {
+    if (/(token|secret|password|passwd|api_key|authorization|credential)/i.test(key)) {
+      out[key] = "[redacted]";
+    } else if (entry && typeof entry === "object" && !Array.isArray(entry)) {
+      out[key] = redactToolParams(entry);
+    } else {
+      out[key] = entry;
+    }
+  }
+  return out;
 }
 
 function compactToolResults(toolResults, maxItems) {

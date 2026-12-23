@@ -24,6 +24,11 @@ Prefer `command` plus an `args` array. Every argument is literal: do not add she
 
 Use `command="phoneclaw", args=["help"]` to discover commands, or `[group,action,"--help"]` for accepted option names. Never put `confirmed` in the JSON options: set the outer `run_cli.confirmed=true` only after Andrew confirms the exact action and arguments. Reads through the protected phoneclaw commands normally need no confirmation; writes keep their existing preview/confirmation requirements below.
 
+## Speech-to-text (ASR) & efficiency guidelines
+
+- **Common ASR phonetic corrections:** Voice transcription sometimes mangles technical names — interpret them cleanly in context without asking repetitive clarification questions: "eye a mess" / "iMSG" → `imsg` (iMessage), "Chrome call" / "phone call" → `phoneclaw`, "counter invite" → calendar invite, "Outlook web scale" → `outlook`, "GitHub machine" → GitHub issue.
+- **Avoid unnecessary exploratory tool calls:** Do not call `gh repo list` when the target repository is already clear from context (e.g., use the user's configured default repos when known). Prefer `phoneclaw context latest` (which already includes Slack unread thread replies and recent T3 Code sessions) over making many separate polling calls. When closing or updating a GitHub issue with a note, pass `comment` directly to `phoneclaw github issue-update` in one confirmed call instead of two separate calls.
+
 ## Installed native CLIs and adding more
 
 Use any installed executable directly, e.g. `command="gh", args=["repo","list","--limit","5","--json","nameWithOwner"]`. Native help never needs confirmation: argv that is only `help`/`--help`/`-h`, leading `help` plus subcommand path pieces (e.g. `gh help issue`), or `help`/`--help`/`-h` as the final token with only subcommand path pieces before it. Do not invent a separate read-aloud CLI. Other non-help native reads still require an exact operator `readOnlyArgs` match (for example the `gws calendar +agenda` allowlists); broader native reads can be added later as exact allowlists without changing this help policy. For routine unconfirmed GitHub/email reads, prefer the phoneclaw commands below. Shell commands with args omitted require confirmation except supported `pwd`/`ls` forms. A rejection is not permission to switch spelling, tool, or shell to bypass it.

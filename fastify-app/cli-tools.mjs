@@ -187,16 +187,159 @@ export async function himalayaEmailRead({
     maxBodyChars,
   });
 
+  // Parse any inline or MIME-attached `.ics` / `text/calendar` invites so Teams/Outlook
+  // calendar invitations sent to Gmail expose their dates/times cleanly.
+  let calendarInvites = extractIcsCalendarInvites(normalizeHimalayaReadOutput(result));
+  if (
+    calendarInvites.length === 0 &&
+    looksLikeCalendarInviteEmail(compactMessage)
+  ) {
+    try {
+      const exported = await exportHimalayaRawMessage({
+        id: messageId,
+        folder: normalizeString(folder, "INBOX"),
+        account,
+        maxOriginalBytes: 512 * 1024,
+      });
+      if (exported?.ok && exported.rawMessage) {
+        calendarInvites = extractIcsCalendarInvites(exported.rawMessage);
+      }
+    } catch {
+      // Best-effort only; never fail email read if raw MIME export fails.
+    }
+  }
+
+  const baseAnswer = formatEmailReadAnswer(compactMessage);
+  const calendarSuffix = calendarInvites.length
+    ? ` Calendar invite: ${calendarInvites
+        .slice(0, 2)
+        .map(inv =>
+          [inv.summary || "Meeting", inv.start ? `starts ${inv.start}` : "", inv.end ? `ends ${inv.end}` : "", inv.location ? `at ${inv.location}` : ""]
+            .filter(Boolean)
+            .join(", ")
+        )
+        .join("; ")}.`
+    : "";
+
   return {
     ...compactCliResult(result),
     command: "himalaya message read",
     folder: normalizeString(folder, "INBOX"),
     id: messageId,
     ...compactMessage,
+    ...(calendarInvites.length ? { calendar_invites: calendarInvites } : {}),
     raw_json: toBoolean(includeRaw) ? result.raw_json : "",
     raw_truncated: toBoolean(includeRaw) ? result.raw_truncated : false,
-    answer_text: formatEmailReadAnswer(compactMessage),
+    answer_text: `${baseAnswer}${calendarSuffix}`,
   };
+}
+
+function looksLikeCalendarInviteEmail(compactMessage) {
+  const haystack = [
+    compactMessage?.subject || "",
+    compactMessage?.body_text || "",
+    compactMessage?.body_preview || "",
+  ].join("\n");
+  return /\b(invite|invitation|teams|microsoft teams|zoom|webex|google meet|meeting id|calendar|\.ics)\b/i.test(
+    haystack
+  );
+}
+
+export function extractIcsCalendarInvites(rawText) {
+  const source = String(rawText || "");
+  if (!source) return [];
+  const blobs = [];
+
+  // 1. Direct VCALENDAR / VEVENT text
+  if (/BEGIN:VEVENT/i.test(source)) {
+    blobs.push(source);
+  }
+
+  // 2. Base64 or quoted-printable `text/calendar` MIME parts
+  const mimePartRe = /Content-Type:\s*text\/calendar[^\r\n]*(?:\r?\n[ \t]+[^\r\n]*)*([\s\S]*?)(?:\r?\n--[^\r\n]+|$)/gi;
+  let match;
+  while ((match = mimePartRe.exec(source)) !== null) {
+    const part = match[0];
+    const sep = part.search(/\r?\n\r?\n/);
+    if (sep === -1) continue;
+    const headers = part.slice(0, sep);
+    const body = part.slice(sep).trim();
+    if (/Content-Transfer-Encoding:\s*base64/i.test(headers)) {
+      try {
+        const decoded = Buffer.from(body.replace(/\s+/g, ""), "base64").toString("utf8");
+        if (/BEGIN:VEVENT/i.test(decoded)) blobs.push(decoded);
+      } catch {
+        // ignore malformed base64
+      }
+    } else if (/Content-Transfer-Encoding:\s*quoted-printable/i.test(headers)) {
+      const decoded = body
+        .replace(/=\r?\n/g, "")
+        .replace(/=([0-9A-Fa-f]{2})/g, (_, hex) => String.fromCharCode(Number.parseInt(hex, 16)));
+      if (/BEGIN:VEVENT/i.test(decoded)) blobs.push(decoded);
+    } else if (/BEGIN:VEVENT/i.test(body)) {
+      blobs.push(body);
+    }
+  }
+
+  const invites = [];
+  const seen = new Set();
+  for (const blob of blobs) {
+    // Unfold RFC 5545 continuation lines (CRLF + single space/tab)
+    const unfolded = blob.replace(/\r?\n[ \t]/g, "");
+    const methodMatch = unfolded.match(/^METHOD:([^\r\n]+)/im);
+    const method = methodMatch ? methodMatch[1].trim() : null;
+    const eventRe = /BEGIN:VEVENT([\s\S]*?)END:VEVENT/gi;
+    let evMatch;
+    while ((evMatch = eventRe.exec(unfolded)) !== null) {
+      const block = evMatch[1];
+      const getProp = (name) => {
+        const re = new RegExp(`^${name}(?:;[^:\\r\\n]*)?:([^\\r\\n]+)`, "im");
+        const m = block.match(re);
+        return m ? m[1].trim().replace(/\\n/g, " ").replace(/\\,/g, ",").replace(/\\;/g, ";") : "";
+      };
+      const getPropWithTz = (name) => {
+        const re = new RegExp(`^${name}(?:;([^:\\r\\n]*))?:([^\\r\\n]+)`, "im");
+        const m = block.match(re);
+        if (!m) return "";
+        const params = m[1] || "";
+        const val = m[2].trim();
+        const tzMatch = params.match(/TZID=([^;]+)/i);
+        const formatted = formatIcsDateTime(val);
+        return tzMatch ? `${formatted} (${tzMatch[1].replace(/^"|"$/g, "")})` : formatted;
+      };
+      const uid = getProp("UID");
+      const summary = getProp("SUMMARY");
+      const start = getPropWithTz("DTSTART");
+      const end = getPropWithTz("DTEND");
+      const location = getProp("LOCATION");
+      const organizer = getProp("ORGANIZER").replace(/^mailto:/i, "");
+      const status = getProp("STATUS");
+      const key = `${uid}|${summary}|${start}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      if (summary || start || end) {
+        invites.push({
+          ...(uid ? { uid } : {}),
+          ...(method ? { method } : {}),
+          summary: summary || null,
+          start: start || null,
+          end: end || null,
+          location: location || null,
+          organizer: organizer || null,
+          status: status || null,
+        });
+      }
+    }
+  }
+  return invites;
+}
+
+function formatIcsDateTime(val) {
+  const m = String(val || "").match(/^(\d{4})(\d{2})(\d{2})(?:T(\d{2})(\d{2})(\d{2})(Z)?)?$/);
+  if (!m) return val;
+  const [, y, mo, d, h, mi, s, z] = m;
+  if (!h) return `${y}-${mo}-${d}`;
+  return `${y}-${mo}-${d}T${h}:${mi}:${s}${z || ""}`;
 }
 
 export async function himalayaEmailImages({

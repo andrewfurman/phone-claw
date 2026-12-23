@@ -22,6 +22,21 @@ const agentId = env.ELEVENLABS_AGENT_ID;
 const apiKey = env.ELEVENLABS_API_KEY;
 const targetFirstMessage = String(env.ELEVENLABS_AGENT_FIRST_MESSAGE || DEFAULT_AGENT_FIRST_MESSAGE).trim();
 const targetLlm = String(env.ELEVENLABS_AGENT_LLM || DEFAULT_AGENT_LLM).trim();
+const DEFAULT_ASR_KEYWORDS = [
+  "PhoneClaw",
+  "iMessage",
+  "imsg",
+  "GitHub",
+  "Google Calendar",
+  "Outlook",
+  "Slack",
+  "Linear",
+  "T3 Code",
+  "Apple Notes",
+];
+const targetAsrKeywords = (env.ELEVENLABS_ASR_KEYWORDS
+  ? String(env.ELEVENLABS_ASR_KEYWORDS).split(",").map(s => s.trim()).filter(Boolean)
+  : DEFAULT_ASR_KEYWORDS);
 if (!token || !agentId || !apiKey) throw new Error("Missing ElevenLabs agent credentials or Worker tool token.");
 const guide = await readFile(new URL("../elevenlabs-setup/prompt-templates/universal-cli.md", import.meta.url), "utf8");
 const config = universalCliTool({ url, token });
@@ -65,12 +80,16 @@ if (!process.argv.includes("--apply")) {
     created = await api("/tools", "POST", { tool_config: config });
     await api(`/agents/${agentId}`, "PATCH", {
       conversation_config: {
+        asr: {
+          ...(original.conversation_config?.asr || {}),
+          keywords: targetAsrKeywords,
+        },
         agent: {
           first_message: targetFirstMessage,
           prompt: { prompt, llm: targetLlm, tool_ids: [created.id], built_in_tools: builtins },
         },
       },
-      version_description: `Update universal CLI guide, call-start context greeting, and LLM (${targetLlm})`,
+      version_description: `Update universal CLI guide, ASR keywords, call-start context greeting, and LLM (${targetLlm})`,
     });
     const actual = await api(`/agents/${agentId}`);
     const nextAgent = actual.conversation_config.agent;
@@ -84,6 +103,7 @@ if (!process.argv.includes("--apply")) {
     const before = structuredClone(original.conversation_config), after = structuredClone(actual.conversation_config);
     for (const value of [before, after]) {
       delete value.agent.first_message;
+      if (value.asr) delete value.asr.keywords;
       for (const key of ["prompt", "llm", "tools", "tool_ids", "built_in_tools"]) delete value.agent.prompt[key];
     }
     if (!isDeepStrictEqual(before, after) || !isDeepStrictEqual(original.platform_settings, actual.platform_settings)) throw new Error("Unrelated agent settings changed.");
