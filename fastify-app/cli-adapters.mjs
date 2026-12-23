@@ -14,6 +14,7 @@ import { slackAuthStatus, slackConversationsList, slackInspectImage, slackRead, 
 import { keyStats } from "./keystats-tools.mjs";
 import { contextLatest } from "./context-tools.mjs";
 import { gcalAgenda, gcalEventCreate, gcalEventGet, gcalEventRespond, gcalEventsList, gcalEventUpdate } from "./gcal-tools.mjs";
+import { t3Environments, t3SessionsList, t3SessionStart, t3SessionStatus } from "./t3-tools.mjs";
 import { listWorkAccounts, outlookAgenda, outlookAttachmentInspect, outlookAttachments, outlookDeleteDraft, outlookDraftNew, outlookDraftReply, outlookFreeBusy, outlookMessages, outlookRead, outlookSearch, outlookSession, outlookStatus, resolveWorkAccountAlias } from "./outlook-tools.mjs";
 
 // Existing domain behavior behind the phoneclaw CLI, including caches and async jobs.
@@ -725,6 +726,36 @@ export const commandAdapters = {
     addAttendees: body.add_attendees ?? body.addAttendees,
     timezone: body.timezone || body.time_zone || body.timeZone,
     sendUpdates: body.send_updates || body.sendUpdates,
+    confirmed: context.confirmed,
+    confirmationId: body.confirmation_id || body.confirmationId,
+  }),
+  // T3 Code CLI sessions: read-only environments/list/status + confirmed start.
+  "t3 environments": (body) => t3Environments({
+    baseDir: body.base_dir || body.baseDir,
+  }),
+  "t3 list": (body) => t3SessionsList({
+    project: body.project || body.project_id || body.projectId,
+    status: body.status,
+    limit: body.limit || body.max_results || body.maxResults,
+    baseDir: body.base_dir || body.baseDir,
+  }),
+  "t3 status": (body) => t3SessionStatus({
+    threadId: body.thread_id || body.threadId || body.id || body.session_id || body.sessionId,
+    messages: body.messages || body.limit,
+    baseDir: body.base_dir || body.baseDir,
+  }),
+  "t3 start": (body, context) => t3SessionStart({
+    project: body.project || body.project_id || body.projectId,
+    message: body.message || body.prompt || body.task,
+    title: body.title,
+    environment: body.environment || body.env,
+    provider: body.provider || body.provider_instance_id || body.providerInstanceId,
+    model: body.model,
+    effort: body.effort || body.reasoning_effort || body.reasoningEffort,
+    options: body.options,
+    worktree: body.worktree,
+    branch: body.branch,
+    baseDir: body.base_dir || body.baseDir,
     confirmed: context.confirmed,
     confirmationId: body.confirmation_id || body.confirmationId,
   }),

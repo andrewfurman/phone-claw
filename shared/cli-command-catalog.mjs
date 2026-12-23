@@ -1306,6 +1306,73 @@ export const CLI_COMMAND_CATALOG = [
       "confirmation_id",
       "confirmationId"
     ]
+  },
+  {
+    "command": "t3 environments",
+    "legacy_path": "/cli/t3/environments",
+    "parameters": [
+      "base_dir",
+      "baseDir"
+    ]
+  },
+  {
+    "command": "t3 list",
+    "legacy_path": "/cli/t3/list",
+    "parameters": [
+      "project",
+      "project_id",
+      "projectId",
+      "status",
+      "limit",
+      "max_results",
+      "maxResults",
+      "base_dir",
+      "baseDir"
+    ]
+  },
+  {
+    "command": "t3 status",
+    "legacy_path": "/cli/t3/status",
+    "parameters": [
+      "thread_id",
+      "threadId",
+      "id",
+      "session_id",
+      "sessionId",
+      "messages",
+      "limit",
+      "base_dir",
+      "baseDir"
+    ]
+  },
+  {
+    "command": "t3 start",
+    "legacy_path": "/cli/t3/start",
+    "parameters": [
+      "project",
+      "project_id",
+      "projectId",
+      "message",
+      "prompt",
+      "task",
+      "title",
+      "environment",
+      "env",
+      "provider",
+      "provider_instance_id",
+      "providerInstanceId",
+      "model",
+      "effort",
+      "reasoning_effort",
+      "reasoningEffort",
+      "options",
+      "worktree",
+      "branch",
+      "base_dir",
+      "baseDir",
+      "confirmation_id",
+      "confirmationId"
+    ]
   }
 ];
 export const LEGACY_TOOL_PATHS = CLI_COMMAND_CATALOG.map(item => item.legacy_path);
