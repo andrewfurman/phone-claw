@@ -380,6 +380,7 @@ export async function githubIssueUpdateGh({
   issueNumber,
   title,
   body,
+  comment,
   state,
   stateReason,
   state_reason,
@@ -394,20 +395,22 @@ export async function githubIssueUpdateGh({
   let normalizedRepo = normalizeRepo(repo);
   const normalizedNumber = normalizeIssueNumber(issueNumber || number);
   const normalizedStateReason = normalizeOptionalStateReason(stateReason || state_reason);
-  const hasUpdateField =
+  const normalizedComment = comment !== undefined && comment !== null ? String(comment).trim() : "";
+  const hasPatchField =
     title !== undefined ||
     body !== undefined ||
     state !== undefined ||
     normalizedStateReason ||
     labels !== undefined ||
     assignees !== undefined;
+  const hasUpdateField = hasPatchField || Boolean(normalizedComment);
 
   if (!hasUpdateField) {
     return {
       ok: false,
       status: "missing_update_fields",
       message:
-        "Provide at least one issue field to update: title, body, state, labels, or assignees.",
+        "Provide at least one issue field to update: title, body, comment, state, labels, or assignees.",
       repo: normalizedRepo,
       issue_number: normalizedNumber,
       answer_text: "Tell me what to update on that issue first.",
@@ -415,44 +418,86 @@ export async function githubIssueUpdateGh({
   }
 
   let result = null;
-  for (const candidateRepo of githubRepoCandidates(normalizedRepo)) {
-    const args = [
-      "api",
-      "-X",
-      "PATCH",
-      `repos/${encodeRepoName(candidateRepo)}/issues/${normalizedNumber}`,
-    ];
+  let commentResult = null;
+  if (hasPatchField) {
+    for (const candidateRepo of githubRepoCandidates(normalizedRepo)) {
+      const args = [
+        "api",
+        "-X",
+        "PATCH",
+        `repos/${encodeRepoName(candidateRepo)}/issues/${normalizedNumber}`,
+      ];
 
-    if (title !== undefined) args.push("-f", `title=${normalizeRequiredString(title, "title", 256)}`);
-    if (body !== undefined) args.push("-f", `body=${String(body)}`);
-    if (state !== undefined) args.push("-f", `state=${normalizeState(state)}`);
-    if (normalizedStateReason) args.push("-f", `state_reason=${normalizedStateReason}`);
-    if (labels !== undefined) appendArrayFields(args, "labels", normalizeStringArray(labels, "labels"));
-    if (assignees !== undefined) appendArrayFields(args, "assignees", normalizeStringArray(assignees, "assignees"));
+      if (title !== undefined) args.push("-f", `title=${normalizeRequiredString(title, "title", 256)}`);
+      if (body !== undefined) args.push("-f", `body=${String(body)}`);
+      if (state !== undefined) args.push("-f", `state=${normalizeState(state)}`);
+      if (normalizedStateReason) args.push("-f", `state_reason=${normalizedStateReason}`);
+      if (labels !== undefined) appendArrayFields(args, "labels", normalizeStringArray(labels, "labels"));
+      if (assignees !== undefined) appendArrayFields(args, "assignees", normalizeStringArray(assignees, "assignees"));
 
-    result = await runGh({ args, maxRawBytes });
-    normalizedRepo = candidateRepo;
-    if (result.ok) break;
+      result = await runGh({ args, maxRawBytes });
+      normalizedRepo = candidateRepo;
+      if (result.ok) break;
+    }
+
+    if (!result.ok) {
+      return githubGhFailure(result, {
+        status: "github_issue_update_failed",
+        repo: normalizedRepo,
+        issue_number: normalizedNumber,
+      });
+    }
   }
 
-  if (!result.ok) {
-    return githubGhFailure(result, {
-      status: "github_issue_update_failed",
-      repo: normalizedRepo,
-      issue_number: normalizedNumber,
-    });
+  if (normalizedComment) {
+    const candidates = hasPatchField ? [normalizedRepo] : githubRepoCandidates(normalizedRepo);
+    for (const candidateRepo of candidates) {
+      commentResult = await runGh({
+        args: [
+          "api",
+          "-X",
+          "POST",
+          `repos/${encodeRepoName(candidateRepo)}/issues/${normalizedNumber}/comments`,
+          "-f",
+          `body=${normalizedComment}`,
+        ],
+        maxRawBytes,
+      });
+      normalizedRepo = candidateRepo;
+      if (commentResult.ok) break;
+    }
+    if (!commentResult?.ok) {
+      return githubGhFailure(commentResult, {
+        status: "github_issue_comment_failed",
+        repo: normalizedRepo,
+        issue_number: normalizedNumber,
+      });
+    }
   }
 
-  const issue = summarizeIssue(result.parsed_json || {});
+  const primaryResult = result || commentResult;
+  const issue = result
+    ? summarizeIssue(result.parsed_json || {})
+    : { number: normalizedNumber, url: commentResult?.parsed_json?.issue_url || "" };
+  const commentUrl = commentResult?.parsed_json?.html_url || null;
+  const actionLabel = hasPatchField && normalizedComment
+    ? `Updated issue #${issue.number} and posted comment in ${normalizedRepo}.`
+    : normalizedComment
+      ? `Posted comment on issue #${issue.number} in ${normalizedRepo}.`
+      : `Updated issue #${issue.number} in ${normalizedRepo}. Brief summary: ${voiceIssueSummary(issue)}.`;
   return {
-    ...compactGhResult(result),
+    ...compactGhResult(primaryResult),
     ok: true,
     status: "ok",
-    action: "updated",
+    action: hasPatchField ? "updated" : "commented",
     repo: normalizedRepo,
     issue,
-    gh_equivalent: `gh api -X PATCH repos/${normalizedRepo}/issues/${normalizedNumber}`,
-    answer_text: `Updated issue #${issue.number} in ${normalizedRepo}. Brief summary: ${voiceIssueSummary(issue)}.`,
+    comment_posted: Boolean(normalizedComment),
+    comment_url: commentUrl,
+    gh_equivalent: hasPatchField
+      ? `gh api -X PATCH repos/${normalizedRepo}/issues/${normalizedNumber}`
+      : `gh api -X POST repos/${normalizedRepo}/issues/${normalizedNumber}/comments`,
+    answer_text: actionLabel,
   };
 }
 

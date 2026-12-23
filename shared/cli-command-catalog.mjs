@@ -89,6 +89,7 @@ export const CLI_COMMAND_CATALOG = [
       "issueNumber",
       "title",
       "body",
+      "comment",
       "state",
       "state_reason",
       "stateReason",

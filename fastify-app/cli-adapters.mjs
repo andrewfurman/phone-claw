@@ -106,6 +106,7 @@ export const commandAdapters = {
       issueNumber: body.issue_number || body.issueNumber,
       title: body.title,
       body: body.body,
+      comment: body.comment,
       state: body.state,
       stateReason: body.state_reason || body.stateReason,
       labels: body.labels,
