@@ -1190,6 +1190,124 @@ export const CLI_COMMAND_CATALOG = [
     ]
   },
   {
+    "command": "gcal agenda",
+    "legacy_path": "/cli/gcal/agenda",
+    "parameters": [
+      "today",
+      "tomorrow",
+      "week",
+      "days",
+      "timezone",
+      "time_zone",
+      "timeZone",
+      "calendar_id",
+      "calendarId"
+    ]
+  },
+  {
+    "command": "gcal events",
+    "legacy_path": "/cli/gcal/events",
+    "parameters": [
+      "calendar_id",
+      "calendarId",
+      "time_min",
+      "timeMin",
+      "time_max",
+      "timeMax",
+      "query",
+      "q",
+      "max_results",
+      "maxResults",
+      "limit",
+      "single_events",
+      "singleEvents"
+    ]
+  },
+  {
+    "command": "gcal get",
+    "legacy_path": "/cli/gcal/get",
+    "parameters": [
+      "event_id",
+      "eventId",
+      "id",
+      "calendar_id",
+      "calendarId"
+    ]
+  },
+  {
+    "command": "gcal create",
+    "legacy_path": "/cli/gcal/create",
+    "parameters": [
+      "calendar_id",
+      "calendarId",
+      "summary",
+      "title",
+      "start",
+      "end",
+      "location",
+      "description",
+      "attendees",
+      "recurrence",
+      "timezone",
+      "time_zone",
+      "timeZone",
+      "send_updates",
+      "sendUpdates",
+      "confirmation_id",
+      "confirmationId"
+    ]
+  },
+  {
+    "command": "gcal respond",
+    "legacy_path": "/cli/gcal/respond",
+    "parameters": [
+      "event_id",
+      "eventId",
+      "id",
+      "calendar_id",
+      "calendarId",
+      "response",
+      "status",
+      "response_status",
+      "responseStatus",
+      "attendee_email",
+      "attendeeEmail",
+      "email",
+      "comment",
+      "send_updates",
+      "sendUpdates",
+      "confirmation_id",
+      "confirmationId"
+    ]
+  },
+  {
+    "command": "gcal update",
+    "legacy_path": "/cli/gcal/update",
+    "parameters": [
+      "event_id",
+      "eventId",
+      "id",
+      "calendar_id",
+      "calendarId",
+      "summary",
+      "title",
+      "start",
+      "end",
+      "location",
+      "description",
+      "attendees",
+      "add_attendees",
+      "addAttendees",
+      "timezone",
+      "time_zone",
+      "timeZone",
+      "send_updates",
+      "sendUpdates",
+      "confirmation_id",
+      "confirmationId"
+    ]
+  },
+  {
     "command": "t3 environments",
     "legacy_path": "/cli/t3/environments",
     "parameters": [
